@@ -2,6 +2,59 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - TBD
+
+See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking changes.
+
+### Added
+
+- **Delivery status**: `getStatus(messageId)` and `getStatuses(messageIds)` on drivers and on
+  `SmsService`, with a normalised `PENDING | DELIVERED | UNDELIVERED | BLOCKED | UNKNOWN` result
+  plus the raw provider code. Implemented for Melipayamak (`GetDeliveries2`), Kavenegar
+  (`sms/status`, batched up to 500 ids), SMS.ir (`GET send/{messageId}`) and the mock driver.
+  IPPanel reports `supported: false`. Lookups never throw for provider or transport failures.
+- **Outcome certainty**: every send result carries `certainty` (`ACCEPTED | REJECTED | UNKNOWN`),
+  and a rejection carries `rejection` (`RECIPIENT | PATTERN | CREDIT | ACCOUNT | OTHER`) and
+  `providerCode`. `resolveCertainty()` derives it for custom drivers.
+- **Capabilities**: `SMS_DRIVER_CAPABILITIES`, `getDriverCapabilities()`, `driver.capabilities` and
+  `SmsService.getCapabilities()` describe pattern/text/status/batch/client-reference/credit support
+  and the token rules (style, slots, max tokens, no-space limits, separator) as data.
+- `validatePatternTokens(driver, tokens)` checks pattern arguments without sending.
+- **Melipayamak ApiKey**: `IMelipayamakConfig.apiKey`, sent in place of the password. Username and
+  password keep working. `SMS_MELIPAYAMAK_API_KEY` now fills `apiKey`.
+- **Melipayamak error table** in one place (`MELIPAYAMAK_SEND_ERRORS`), with a category per code,
+  the previously missing codes (35 blacklisted recipient, 16, 17, -10 "variables contain a link",
+  -111) and an `unverified` flag on every entry whose sign or meaning is not confirmed live.
+- `fallback.disabled` (`SMS_FALLBACK_DISABLED=true`): a hard switch that a per-message
+  `fallback: true` cannot override.
+- `maskPhone`, `redactPhones`, `redactLogData` helpers.
+- `scripts/record-live-responses.mjs` to record sanitized raw provider responses.
+- Kavenegar, SMS.ir and IPPanel provider error codes are classified into rejection categories;
+  Kavenegar and SMS.ir error envelopes returned with an HTTP 4xx status are now read.
+
+### Changed
+
+- **Pattern arguments are exact.** A missing, `null`, empty or non-scalar value rejects the message
+  before sending instead of being dropped (which shifted later arguments). Melipayamak rejects
+  values containing `;` and objects that would depend on key order; Kavenegar enforces its slot
+  names and whitespace limits and no longer drops a `0` value.
+- **Melipayamak success** requires a numeric recId longer than 15 digits. `RetStatus: 1` / `"Ok"`
+  without a recId is no longer success.
+- **HTTP 5xx and 408 are `unknown`**, not `rejected`, so in-call fallback no longer fires after
+  them. Unparseable provider responses are `unknown` too (`failureKind: "unparseable"`).
+- A connection that never opened (DNS failure, connection refused) is a definite rejection
+  (`NETWORK_NOT_SENT`) instead of `unknown`.
+- Drivers return a rejected result for an invalid message instead of throwing
+  `MessageValidationException`.
+- Several Melipayamak codes changed meaning to follow the provider documentation (`2`, `6`, `-5`,
+  `-6`, `-7`, `-10`); an unlisted Melipayamak code is now `unknown` instead of `rejected`.
+- SMS.ir and IPPanel message ids are always returned as strings.
+
+### Security
+
+- Recipient phone numbers no longer appear in driver logs or in `error` strings; they are masked as
+  `0912***4567`. The mock driver's response data masks the recipient as well.
+
 ## [0.6.1] - 2026-09-25
 
 ### Fixed
