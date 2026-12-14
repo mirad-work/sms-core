@@ -24,7 +24,9 @@
  *   SMSIR_API_KEY, SMSIR_MESSAGE_ID   optional: read-only SMS.ir status and credit lookups
  *   SMSIR_URL                         default https://api.sms.ir/v1/
  *
- * Optional scenarios that carry extra risk are opt-in:
+ * Optional scenarios that carry extra cost or risk are opt-in:
+ *   --include-e164             a second real SMS, sent with the number as +98... to see
+ *                              whether BaseServiceNumber accepts E.164
  *   --include-link             send a link as the first argument ("variables contain a
  *                              link"); if the provider accepts it, a real SMS goes out
  *   --include-bad-credentials  one call with a wrong password (repeated failures can get
@@ -108,7 +110,7 @@ const sanitize = (value, key) => {
   return value;
 };
 
-const call = async ({ url, method = "POST", form, headers = {} }) => {
+const call = async ({ url, method = "POST", form, json, headers = {} }) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -121,7 +123,11 @@ const call = async ({ url, method = "POST", form, headers = {} }) => {
           : {}),
         ...headers,
       },
-      body: form ? new URLSearchParams(form).toString() : undefined,
+      body: form
+        ? new URLSearchParams(form).toString()
+        : json
+          ? JSON.stringify(json)
+          : undefined,
       signal: controller.signal,
     });
     const text = await response.text();
@@ -183,19 +189,6 @@ const melipayamakPlan = () => {
       thenStatus: true,
     },
     {
-      name: "send-valid-e164",
-      expect:
-        "whether BaseServiceNumber also accepts +98... (the driver sends 09...)",
-      send: {
-        to: env.MELIPAYAMAK_TO.replace(
-          /^(?:\+98|0098|98|0)?(9\d{9})$/,
-          "+98$1",
-        ),
-        bodyId: env.MELIPAYAMAK_BODY_ID,
-        args: patternArgs,
-      },
-    },
-    {
       name: "status-bogus-recid",
       expect: "what GetDeliveries2 returns for an unknown recId (docs: 1? -1?)",
       status: "1000000000000000001",
@@ -244,6 +237,22 @@ const melipayamakPlan = () => {
     });
   }
 
+  if (args.has("--include-e164")) {
+    scenarios.push({
+      name: "send-valid-e164",
+      expect:
+        "whether BaseServiceNumber also accepts +98... (the driver sends 09...)",
+      send: {
+        to: env.MELIPAYAMAK_TO.replace(
+          /^(?:\+98|0098|98|0)?(9\d{9})$/,
+          "+98$1",
+        ),
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: patternArgs,
+      },
+    });
+  }
+
   if (args.has("--include-link")) {
     scenarios.push({
       name: "send-link-in-variable",
@@ -286,6 +295,19 @@ const runMelipayamak = async (scenarios) => {
       form: { username: env.MELIPAYAMAK_USERNAME, password: secret, recId },
     });
 
+  // The docs show GetDeliveries2 as a JSON POST with `recID`; the driver sends a
+  // form with `recId`. Record both so the right one can be confirmed.
+  const lookupJson = async (recId) =>
+    call({
+      url: `${base}/GetDeliveries2`,
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      json: {
+        username: env.MELIPAYAMAK_USERNAME,
+        password: secret,
+        recID: recId,
+      },
+    });
+
   for (const scenario of scenarios) {
     const record = {
       scenario: scenario.name,
@@ -323,6 +345,11 @@ const runMelipayamak = async (scenarios) => {
         const first = await lookup(recId);
         await sleep(delay);
         const second = await lookup(recId);
+        const asJson = await lookupJson(recId);
+        record.statusLookupJsonRecID = {
+          endpoint: "GetDeliveries2 (JSON body, recID)",
+          response: { ...asJson, rawValue: undefined },
+        };
         record.statusLookups = [
           {
             endpoint: "GetDeliveries2",

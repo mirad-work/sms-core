@@ -79,6 +79,10 @@ export class IppanelDriver extends BaseSmsDriver {
     try {
       this.validateMessage(message);
       this.requirePattern(message);
+      this.requireCredentials({
+        apiKey: this.ippanelConfig.apiKey,
+        lineNumber: message.from || this.ippanelConfig.lineNumber,
+      });
 
       const url = this.buildUrl("api/v1/sms/pattern/normal/send");
       const payload = this.buildVerifyPayload(message);

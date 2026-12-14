@@ -5,6 +5,7 @@ import {
 } from "../interfaces/sms-driver.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
 import {
+  ConfigurationException,
   SmsDriverException,
   MessageValidationException,
   HttpException,
@@ -286,6 +287,9 @@ export abstract class BaseSmsDriver implements ISmsDriver {
     } else if (error instanceof MessageValidationException) {
       message = error.message;
       errorCode = error._code || "INVALID_MESSAGE_ID";
+    } else if (error instanceof ConfigurationException) {
+      message = error.message;
+      errorCode = error._code || "CONFIGURATION_ERROR";
     } else if (typeof error === "string") {
       message = error;
     }
@@ -309,6 +313,23 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       );
     }
     return id;
+  }
+
+  /**
+   * Refuse to call the provider without credentials. A driver built directly
+   * (not through the factory) skips config validation, and a request with an
+   * empty secret is a failed login that providers answer by blocking the IP.
+   */
+  protected requireCredentials(credentials: Record<string, unknown>): void {
+    const missing = Object.entries(credentials)
+      .filter(([, value]) => typeof value !== "string" || value.trim() === "")
+      .map(([name]) => name);
+    if (missing.length) {
+      throw new ConfigurationException(
+        `Missing driver credentials: ${missing.join(", ")}`,
+        "MISSING_CREDENTIALS",
+      );
+    }
   }
 
   /** Require the pattern fields of a message, as a definite local rejection. */
@@ -638,6 +659,18 @@ export abstract class BaseSmsDriver implements ISmsDriver {
         "validation",
         "rejected",
         { fault: error.fault, notSubmitted: true },
+      );
+    }
+
+    // Raised before any I/O, e.g. a driver built without its credentials.
+    if (error instanceof ConfigurationException) {
+      return this.createErrorResponse(
+        error.message,
+        error._code || "CONFIGURATION_ERROR",
+        undefined,
+        "configuration",
+        "rejected",
+        { fault: "ACCOUNT", notSubmitted: true },
       );
     }
 

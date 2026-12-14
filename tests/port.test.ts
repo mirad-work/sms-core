@@ -927,3 +927,141 @@ describe("redactProviderPayload", () => {
     });
   });
 });
+
+describe("drivers built without credentials", () => {
+  const cases: Array<
+    [string, Method, (_http: IHttpClient) => ISmsDriver, Spec]
+  > = [
+    [
+      "melipayamak without a password or ApiKey",
+      "request",
+      (http) =>
+        new MelipayamakDriver(
+          {
+            url: "https://rest.payamak-panel.com/api/SendSMS/",
+            username: "user",
+          },
+          http,
+          { logger: false },
+        ),
+      specs[0],
+    ],
+    [
+      "kavenegar with an empty apiKey",
+      "get",
+      (http) =>
+        new KavenegarDriver(
+          { url: "https://api.kavenegar.com/v1/", apiKey: "" },
+          http,
+          { logger: false },
+        ),
+      specs[1],
+    ],
+    [
+      "smsir with an empty apiKey",
+      "post",
+      (http) =>
+        new SmsIrDriver({ url: "https://api.sms.ir/v1/", apiKey: " " }, http, {
+          logger: false,
+        }),
+      specs[2],
+    ],
+    [
+      "ippanel with an empty apiKey",
+      "post",
+      (http) =>
+        new IppanelDriver(
+          {
+            url: "https://api2.ippanel.com/",
+            apiKey: "",
+            lineNumber: "+983000505",
+          },
+          http,
+          { logger: false },
+        ),
+      specs[3],
+    ],
+  ];
+
+  it.each(cases)(
+    "%s never calls the provider",
+    async (_name, _method, make, spec) => {
+      const http = client();
+      const driver = make(http);
+
+      const sent = await driver.verify(messageFor(spec));
+      const status = await driver.getStatus!("123");
+      const credit = await driver.getCredit!();
+
+      expect(http.request).not.toHaveBeenCalled();
+      expect(http.get).not.toHaveBeenCalled();
+      expect(http.post).not.toHaveBeenCalled();
+      expect(sent).toMatchObject({
+        state: "NOT_SUBMITTED",
+        fault: "ACCOUNT",
+        failureKind: "configuration",
+        errorCode: "MISSING_CREDENTIALS",
+      });
+      expect(sent.error).not.toContain(SECRET);
+      if (spec.name !== "ippanel") {
+        expect(status).toMatchObject({
+          status: "UNKNOWN",
+          errorCode: "MISSING_CREDENTIALS",
+        });
+        expect(credit).toMatchObject({ errorCode: "MISSING_CREDENTIALS" });
+        expect(credit.value).toBeUndefined();
+      }
+    },
+  );
+});
+
+describe("remaining outcome details", () => {
+  it("keeps RetStatus as the provider code when Melipayamak returns no usable Value", async () => {
+    const run = async (body: unknown) => {
+      const http = client();
+      http.request.mockResolvedValue(response(body));
+      return specs[0]
+        .make(http, { logger: false })
+        .verify(messageFor(specs[0]));
+    };
+
+    await expect(
+      run({ Value: "", RetStatus: 35, StrRetStatus: "x" }),
+    ).resolves.toMatchObject({
+      state: "UNKNOWN",
+      errorCode: "UNPARSEABLE_RESPONSE",
+      providerCode: "RetStatus:35",
+    });
+    await expect(run({ RetStatus: 0 })).resolves.toMatchObject({
+      state: "UNKNOWN",
+      providerCode: "RetStatus:0",
+    });
+  });
+
+  it("reports NOT_SUBMITTED, with no invented fault, when every driver was skipped", async () => {
+    const service = new SmsService({
+      defaultDriver: DriverType.KAVENEGAR,
+      drivers: { kavenegar: { url: "https://example.test", apiKey: "" } },
+      fallback: { enabled: true, order: [DriverType.SMSIR] },
+      logger: false,
+    });
+
+    const result = await service.verify({
+      to: E164,
+      template: "t",
+      tokens: { token: "1" },
+    });
+
+    expect(result).toMatchObject({
+      success: false,
+      state: "NOT_SUBMITTED",
+      submissionStatus: "rejected",
+      fallbackEligible: false,
+      errorCode: "ALL_DRIVERS_FAILED",
+    });
+    expect(result.fault).toBeUndefined();
+    expect(
+      result.attempts!.every((attempt) => attempt.outcome === "skipped"),
+    ).toBe(true);
+  });
+});

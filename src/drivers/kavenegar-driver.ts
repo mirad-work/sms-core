@@ -85,6 +85,7 @@ export class KavenegarDriver extends BaseSmsDriver {
     try {
       this.validateMessage(message);
       this.requirePattern(message);
+      this.requireApiKey();
 
       const url = buildUrlWithParams(
         this.buildUrl(`${this.kavenegarConfig.apiKey}/verify/lookup.json`),
@@ -157,6 +158,7 @@ export class KavenegarDriver extends BaseSmsDriver {
   /** Remaining credit (`account/info`), in rials. */
   async getCredit(options: ISmsCallOptions = {}): Promise<ISmsCreditResult> {
     try {
+      this.requireApiKey();
       const response = await this.handleHttpRequest(() =>
         this.httpClient.get<{
           return?: { status?: number; message?: string };
@@ -204,6 +206,7 @@ export class KavenegarDriver extends BaseSmsDriver {
     options: ISmsCallOptions,
   ): Promise<ISmsStatusResult[]> {
     try {
+      this.requireApiKey();
       const url = buildUrlWithParams(
         this.buildUrl(`${this.kavenegarConfig.apiKey}/sms/status.json`),
         { messageid: ids.join(",") },
@@ -260,6 +263,10 @@ export class KavenegarDriver extends BaseSmsDriver {
           : this.createStatusError(id, error),
       );
     }
+  }
+
+  private requireApiKey(): void {
+    this.requireCredentials({ apiKey: this.kavenegarConfig.apiKey });
   }
 
   private envelopeFromHttpError(

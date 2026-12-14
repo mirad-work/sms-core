@@ -124,6 +124,14 @@ fallback-eligible.
 
 A Melipayamak send is `ACCEPTED` only when `Value` is a numeric recId longer than 15 digits.
 
+`ACCEPTED` normally comes with `messageId`, but the provider decides: Kavenegar can answer 200 with
+no entry, SMS.ir status 1 with no id, and a Melipayamak recId that arrives as a JSON number has
+already lost precision and is withheld. Such a send is still `ACCEPTED` (resending would duplicate
+it); it just cannot be polled, so check `messageId` before calling `getStatus()`.
+
+A driver built without its credentials returns `NOT_SUBMITTED` (`MISSING_CREDENTIALS`, fault
+`ACCOUNT`) instead of making a request that the provider would count as a failed login.
+
 Results carry **no raw provider payload**. `success`, `submissionStatus` and `failureKind` are still
 set; in the three-value `submissionStatus`, `NOT_SUBMITTED` appears as `rejected`.
 `resolveSubmissionState(response)` derives the state of a response from a custom driver that only

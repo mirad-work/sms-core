@@ -151,11 +151,16 @@ export class MelipayamakDriver extends BaseSmsDriver {
    * ApiKey travels in the `password` field (provider error 110).
    */
   private credentials(): { username: string; password: string } {
-    return {
+    const credentials = {
       username: this.melipayamakConfig.username,
       password:
         this.melipayamakConfig.apiKey || this.melipayamakConfig.password || "",
     };
+    this.requireCredentials({
+      username: credentials.username,
+      "password or apiKey": credentials.password,
+    });
+    return credentials;
   }
 
   private async postForm(
@@ -191,12 +196,22 @@ export class MelipayamakDriver extends BaseSmsDriver {
       return this.createUnparseableResponse(response);
     }
 
+    // With no usable Value, RetStatus is the only code the provider gave.
+    const retStatus =
+      typeof response.RetStatus === "number" ||
+      typeof response.RetStatus === "string"
+        ? `RetStatus:${String(response.RetStatus).slice(0, 16)}`
+        : undefined;
+
     const raw = response.Value;
     if (typeof raw !== "string" && typeof raw !== "number") {
-      return this.createUnparseableResponse(response);
+      return this.createUnparseableResponse(response, retStatus);
     }
 
     const value = String(raw).trim();
+    if (value === "") {
+      return this.createUnparseableResponse(response, retStatus);
+    }
 
     if (isMelipayamakRecId(value)) {
       // A JSON number this large has already lost precision: accepted, but the

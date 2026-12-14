@@ -420,8 +420,13 @@ export class SmsService {
       requestId,
       driver: lastDriver,
       submissionStatus: "rejected",
-      state: anyRejected || !lastResponse ? "REJECTED" : "NOT_SUBMITTED",
-      fault: lastResponse?.fault || "PROVIDER",
+      // Nothing reached a provider unless one of them actually refused it.
+      state: anyRejected ? "REJECTED" : "NOT_SUBMITTED",
+      ...(lastResponse?.fault
+        ? { fault: lastResponse.fault }
+        : anyRejected
+          ? { fault: "PROVIDER" as const }
+          : {}),
       fallbackEligible: false,
       providerCode: lastResponse?.providerCode,
       failureKind: lastResponse?.failureKind || "configuration",

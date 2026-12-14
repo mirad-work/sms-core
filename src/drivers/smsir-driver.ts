@@ -86,10 +86,12 @@ export class SmsIrDriver extends BaseSmsDriver {
         parameters: buildNamedParameters(message.tokens, smsIrLegacyName),
       };
 
+      const headers = this.authHeaders();
+
       this.logSubmit(message);
       const response = await this.handleHttpRequest(() =>
         this.httpClient.post<SmsIrApiResponse>(url, payload, {
-          headers: this.authHeaders(),
+          headers,
           signal: options.signal,
           timeout: options.timeout,
         }),
@@ -176,6 +178,7 @@ export class SmsIrDriver extends BaseSmsDriver {
   }
 
   private authHeaders(): Record<string, string> {
+    this.requireCredentials({ apiKey: this.smsIrConfig.apiKey });
     return this.buildHeaders({ "X-API-KEY": this.smsIrConfig.apiKey });
   }
 
@@ -183,9 +186,10 @@ export class SmsIrDriver extends BaseSmsDriver {
     endpoint: string,
     options: ISmsCallOptions,
   ): Promise<SmsIrApiResponse> {
+    const headers = this.authHeaders();
     const response = await this.handleHttpRequest(() =>
       this.httpClient.get<SmsIrApiResponse>(this.buildUrl(endpoint), {
-        headers: this.authHeaders(),
+        headers,
         signal: options.signal,
         timeout: options.timeout,
       }),
