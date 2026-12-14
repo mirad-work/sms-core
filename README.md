@@ -138,7 +138,9 @@ JSON numbers beyond `Number.MAX_SAFE_INTEGER` (a 19-digit Melipayamak recId), so
 digits as a string. If a success answer has no id, or the id cannot be read exactly (a custom
 `IHttpClient` that already rounded it with `JSON.parse`), the result is `UNKNOWN` with
 `MESSAGE_ID_UNREADABLE`: the message was probably sent, so it must not be resent, but it cannot be
-tracked.
+tracked. `SmsService` applies the same rule to custom drivers. (With fallback enabled, the service
+reports every `UNKNOWN` outcome with the top-level `errorCode` `SUBMISSION_OUTCOME_UNKNOWN`, as
+before; the cause is in `attempts[].errorCode`.)
 
 `providerCode` is only ever a numeric provider code (`"418"`, `"-5"`, `"RetStatus:35"`) or a
 constant of this library (`NON_NUMERIC_VALUE`, `UNRECOGNIZED_RESPONSE`, `MESSAGE_ID_UNREADABLE`).

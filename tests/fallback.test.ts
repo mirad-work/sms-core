@@ -288,6 +288,23 @@ describe("SmsService fallback policy", () => {
     });
     expect(result.messageId).toBeUndefined();
     expect(factory.calls).toEqual([DriverType.KAVENEGAR]);
+    // With fallback on, the top-level code is the generic one and the cause
+    // is on the attempt.
+    expect(result.errorCode).toBe("SUBMISSION_OUTCOME_UNKNOWN");
+    expect(result.attempts?.[0]).toMatchObject({
+      errorCode: "MESSAGE_ID_UNREADABLE",
+    });
+
+    const direct = await service(
+      config({ fallback: { enabled: false } }),
+      new StubFactory({ [DriverType.KAVENEGAR]: driver({ success: true }) }),
+    ).verify(message);
+    expect(direct).toMatchObject({
+      success: false,
+      state: "UNKNOWN",
+      errorCode: "MESSAGE_ID_UNREADABLE",
+    });
+    expect(direct.messageId).toBeUndefined();
   });
 
   it("returns a custom driver's safe numeric message id as a string", async () => {

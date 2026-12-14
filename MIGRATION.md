@@ -126,7 +126,9 @@ works; its `data` argument is no longer written.
   reaches a driver as a string.
 - A custom driver must return a `messageId` with a success. `createSuccessResponse(data)` without an
   id, and any driver result with `success: true` and no `messageId` that passes through
-  `SmsService`, becomes the `UNKNOWN` result above.
+  `SmsService`, becomes the `UNKNOWN` result above. (With fallback enabled, the top-level
+  `errorCode` of any `UNKNOWN` outcome is still `SUBMISSION_OUTCOME_UNKNOWN`; the cause is in
+  `attempts[].errorCode`.)
 - HTTP redirects are no longer followed. If your configured `url` relied on one (for example an
   `http://` address that redirected to `https://`), set the final address. A redirected send is
   `REJECTED` (307/308) or `UNKNOWN` (other 3xx) with `errorCode: "HTTP_3xx"`.

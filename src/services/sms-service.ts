@@ -28,6 +28,8 @@ export function resolveSubmissionState(
   response: ISmsResponse,
 ): SmsSubmissionState {
   if (response.state) return response.state;
+  // Raw driver view. `SmsService` additionally turns an ACCEPTED result
+  // without a message id into UNKNOWN.
   if (response.success) return "ACCEPTED";
   return response.submissionStatus === "rejected" ? "REJECTED" : "UNKNOWN";
 }

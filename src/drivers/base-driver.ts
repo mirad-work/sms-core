@@ -62,8 +62,15 @@ function httpErrorMessage(status?: number): string {
 
 /** A provider code: a short integer, optionally as `RetStatus:<n>`. */
 const NUMERIC_PROVIDER_CODE = /^(?:RetStatus:)?-?\d{1,10}$/;
-/** A stable code defined by this library, e.g. `NON_NUMERIC_VALUE`. */
-const LOCAL_PROVIDER_CODE = /^[A-Z][A-Z0-9_]{0,39}$/;
+/**
+ * The stable codes this library itself puts in `providerCode`. A closed list:
+ * a provider token that merely looks like a constant is still provider text.
+ */
+const LOCAL_PROVIDER_CODES: ReadonlySet<string> = new Set([
+  "NON_NUMERIC_VALUE",
+  "UNRECOGNIZED_RESPONSE",
+  "MESSAGE_ID_UNREADABLE",
+]);
 
 /**
  * `providerCode` only ever holds a numeric provider code or a local constant.
@@ -79,7 +86,7 @@ export function safeProviderCode(value: unknown): string | undefined {
   }
   if (typeof value !== "string") return "UNRECOGNIZED_RESPONSE";
   const code = value.trim();
-  return NUMERIC_PROVIDER_CODE.test(code) || LOCAL_PROVIDER_CODE.test(code)
+  return NUMERIC_PROVIDER_CODE.test(code) || LOCAL_PROVIDER_CODES.has(code)
     ? code
     : "UNRECOGNIZED_RESPONSE";
 }

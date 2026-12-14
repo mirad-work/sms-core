@@ -366,6 +366,12 @@ describe("provider free text never reaches providerCode, logs or errors", () => 
     ["text", LEAK, "NON_NUMERIC_VALUE"],
     ["text that starts like a code", `-5 ${LEAK}`, "NON_NUMERIC_VALUE"],
     ["a long digit run that is no recId", "123456789012", "NON_NUMERIC_VALUE"],
+    ["a single upper-case token", "SARA4821", "NON_NUMERIC_VALUE"],
+    [
+      "the name of a local constant",
+      "UNRECOGNIZED_RESPONSE",
+      "NON_NUMERIC_VALUE",
+    ],
     ["an unlisted numeric code", "-999", "-999"],
   ])("Melipayamak Value holding %s", async (_label, value, providerCode) => {
     const { result, seen } = await run(melipayamak, "melipayamak", (http) =>
@@ -502,7 +508,13 @@ describe("provider free text never reaches providerCode, logs or errors", () => 
     async (_name, make, id, textStatus, refusal) => {
       const events: ISmsLogEvent[] = [];
       const results = [];
-      for (const body of [textStatus, refusal]) {
+      // A single upper-case token looks like a constant but is provider text.
+      const token = JSON.parse(
+        JSON.stringify(textStatus)
+          .split(JSON.stringify(LEAK))
+          .join('"SARA4821"'),
+      );
+      for (const body of [textStatus, refusal, token]) {
         const http = client();
         http.request.mockResolvedValue(response(body));
         http.get.mockResolvedValue(response(body));
@@ -518,6 +530,10 @@ describe("provider free text never reaches providerCode, logs or errors", () => 
         providerCode: "UNRECOGNIZED_RESPONSE",
       });
       expect(results[2].status).toBe("UNKNOWN");
+      expect(results[4]).toMatchObject({
+        status: "UNKNOWN",
+        providerCode: "UNRECOGNIZED_RESPONSE",
+      });
       expectClean(JSON.stringify([results, events]) + consoleOutput());
     },
   );
