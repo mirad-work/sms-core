@@ -32,6 +32,12 @@
  *   --include-bad-credentials  one call with a wrong password (repeated failures can get
  *                              the IP blocked, code 108)
  *
+ *   --no-delivery              only calls that cannot reach a phone: every send goes to
+ *                              an invalid number, plus the credit and an unknown-recId
+ *                              status lookup. Needs MELIPAYAMAK_USERNAME, the password
+ *                              or ApiKey and MELIPAYAMAK_BODY_ID; MELIPAYAMAK_TO is not
+ *                              used. MELIPAYAMAK_ARGS defaults to one dummy code.
+ *
  * Output: live-responses/<provider>-<timestamp>.json (git-ignored). The file
  * holds no credentials, and every phone number is masked. Request URLs with
  * query strings are never stored.
@@ -133,19 +139,20 @@ const call = async ({ url, method = "POST", form, json, headers = {} }) => {
       redirect: "manual",
     });
     const text = await response.text();
-    let json;
+    // Not named `json`: that would shadow the parameter used in the request above.
+    let parsed;
     try {
-      json = JSON.parse(text);
+      parsed = JSON.parse(text);
     } catch {
-      json = undefined;
+      parsed = undefined;
     }
     return {
       httpStatus: response.status,
       contentType: response.headers.get("content-type"),
       // Kept as text so a recId longer than 2^53 is not rounded by JSON parsing.
       rawBody: sanitizeText(text.slice(0, 4000)),
-      json: json === undefined ? undefined : sanitize(json),
-      rawValue: json && typeof json === "object" ? json.Value : undefined,
+      json: parsed === undefined ? undefined : sanitize(parsed),
+      rawValue: parsed && typeof parsed === "object" ? parsed.Value : undefined,
     };
   } catch (error) {
     return { transportError: sanitizeText(`${error.name}: ${error.message}`) };
@@ -156,7 +163,98 @@ const call = async ({ url, method = "POST", form, json, headers = {} }) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Not a mobile number by any reading, so no scenario that uses it can reach a phone. */
+const UNDELIVERABLE_TO = "0912";
+
+/**
+ * --no-delivery: only calls that cannot reach a handset. Every send goes to an
+ * invalid number, so a test number is not needed and no message can go out.
+ * Pairs of faults (invalid number plus an unknown pattern, and so on) show
+ * which check the provider applies first.
+ */
+const melipayamakNoDeliveryPlan = () => {
+  const missing = ["MELIPAYAMAK_USERNAME", "MELIPAYAMAK_BODY_ID"].filter(
+    (name) => !env[name],
+  );
+  if (!env.MELIPAYAMAK_PASSWORD && !env.MELIPAYAMAK_API_KEY) {
+    missing.push("MELIPAYAMAK_PASSWORD or MELIPAYAMAK_API_KEY");
+  }
+  if (missing.length) return { missing };
+  let patternArgs = ["4821"];
+  if (env.MELIPAYAMAK_ARGS) {
+    try {
+      patternArgs = JSON.parse(env.MELIPAYAMAK_ARGS).map(String);
+    } catch {
+      return { missing: ["MELIPAYAMAK_ARGS must be a non-empty JSON array"] };
+    }
+  }
+  const bodyId = env.MELIPAYAMAK_BODY_ID;
+  const scenarios = [
+    {
+      name: "status-bogus-recid",
+      expect: "what GetDeliveries2 returns for an unknown recId (docs: 1? -1?)",
+      status: "1000000000000000001",
+      statusJson: true,
+    },
+    {
+      name: "send-invalid-number",
+      expect: "invalid mobile number (docs 18, old driver -18)",
+      send: { to: UNDELIVERABLE_TO, bodyId, args: patternArgs },
+    },
+    {
+      name: "send-invalid-number-unknown-body-id",
+      expect: "which check comes first: number (18) or pattern (-4)",
+      send: { to: UNDELIVERABLE_TO, bodyId: "1", args: patternArgs },
+    },
+    {
+      name: "send-invalid-number-wrong-arg-count",
+      expect: "which check comes first: number (18) or variables (-5)",
+      send: {
+        to: UNDELIVERABLE_TO,
+        bodyId,
+        args: [...patternArgs, "extra", "extra"],
+      },
+    },
+    {
+      name: "send-invalid-number-two-recipients",
+      expect: "one mobile number per request (docs -2) or invalid number",
+      send: {
+        to: `${UNDELIVERABLE_TO},${UNDELIVERABLE_TO}`,
+        bodyId,
+        args: patternArgs,
+      },
+    },
+    {
+      name: "send-invalid-number-empty-args",
+      expect:
+        "empty text with a pattern (variables mismatch?) or invalid number",
+      send: { to: UNDELIVERABLE_TO, bodyId, args: [""] },
+    },
+  ];
+  if (args.has("--include-link")) {
+    scenarios.push({
+      name: "send-invalid-number-link-in-variable",
+      expect: "which check comes first: number (18) or link (-10)",
+      send: {
+        to: UNDELIVERABLE_TO,
+        bodyId,
+        args: ["https://example.com/a", ...patternArgs.slice(1)],
+      },
+    });
+  }
+  if (args.has("--include-bad-credentials")) {
+    scenarios.push({
+      name: "send-wrong-password",
+      expect: "invalid username or password (0)",
+      send: { to: UNDELIVERABLE_TO, bodyId, args: patternArgs },
+      password: "wrong-password-for-recording",
+    });
+  }
+  return { scenarios };
+};
+
 const melipayamakPlan = () => {
+  if (args.has("--no-delivery")) return melipayamakNoDeliveryPlan();
   const missing = [
     "MELIPAYAMAK_USERNAME",
     "MELIPAYAMAK_TO",
@@ -370,6 +468,15 @@ const runMelipayamak = async (scenarios) => {
       record.request = { recId: scenario.status };
       const { rawValue: _ignored, ...response } = await lookup(scenario.status);
       record.response = response;
+      if (scenario.statusJson) {
+        const { rawValue: _alsoIgnored, ...asJson } = await lookupJson(
+          scenario.status,
+        );
+        record.statusLookupJsonRecID = {
+          endpoint: "GetDeliveries2 (JSON body, recID)",
+          response: asJson,
+        };
+      }
     }
 
     records.push(record);

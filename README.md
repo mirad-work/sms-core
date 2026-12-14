@@ -127,8 +127,9 @@ IP, account state) or `PROVIDER` (anything else on the provider's side).
 `REJECTED` or `NOT_SUBMITTED` outcome that is not the recipient's fault and does not rest on a
 provider code that is still unverified. It is always `false` for `UNKNOWN`, for `RECIPIENT`, for a
 call the caller aborted, for a bare HTTP 4xx other than 401, 402, 403 and 429, and for any result
-with `unverified: true`. Until the Melipayamak table is verified live, only its code `0` is
-fallback-eligible.
+with `unverified: true`. In the Melipayamak table, the codes verified live so far (`0`, `18`, `-2`,
+`-4`, `-10`) are the only ones that can be fallback-eligible (`18` never is: it is a recipient
+fault).
 
 A Melipayamak send is `ACCEPTED` only when `Value` is a numeric recId longer than 15 digits.
 
@@ -319,11 +320,12 @@ SMS_DRIVER_CAPABILITIES[DriverType.KAVENEGAR];
 
 The Melipayamak send error table lives in one place, `src/drivers/melipayamak-errors.ts`, and is
 exported as `MELIPAYAMAK_SEND_ERRORS`. Each entry has a `category` (a `fault`) and an `unverified`
-flag. The provider's documentation and the pre-0.7.0 driver disagree about the sign of most codes,
-so every entry except `0` is `unverified` until checked against recorded live responses: such a
-result is still `REJECTED` with its `fault`, but carries `unverified: true` and is never
-fallback-eligible. Recipient codes (16, 18, 35) are listed under both signs, so a recipient problem
-is classified `RECIPIENT` whichever sign is real. The delivery-status tables are exported as
+flag. The provider's documentation and the pre-0.7.0 driver disagree about the sign of most codes.
+Live responses have confirmed `0`, `18`, `-2`, `-4` and `-10`, each with the sign the documentation
+prints; every other entry stays `unverified` until it is seen live: such a result is still
+`REJECTED` with its `fault`, but carries `unverified: true` and is never fallback-eligible. The
+unconfirmed recipient codes (16, 35) are listed under both signs, so a recipient problem is
+classified `RECIPIENT` whichever sign is real. The delivery-status tables are exported as
 `MELIPAYAMAK_DELIVERY_STATUSES`, `KAVENEGAR_DELIVERY_STATUSES` and `SMSIR_DELIVERY_STATUSES`.
 
 `scripts/record-live-responses.mjs` records sanitized raw responses (credentials removed, phone

@@ -100,9 +100,11 @@ provider's documentation:
 | `-7`    | Message contains filtered words    | Sender number error (`PROVIDER`)                       |
 | `-10`   | User account is not active         | Pattern variables contain a link (`PATTERN`)           |
 
-All other 0.6.x codes keep their meaning, and each is also recognised with the opposite sign. Which
-sign the API really returns is not yet verified: every entry except `0` has `unverified: true`, and
-a result classified from such an entry carries `unverified: true` and `fallbackEligible: false`.
+All other 0.6.x codes keep their meaning. Live responses confirmed the documented sign of `18`
+(invalid number) and `-4` (unknown bodyId), so the 0.6.x spellings `-18` and `4` are no longer
+recognised and now give `UNKNOWN`. The other codes are also recognised with the opposite sign until
+their sign is confirmed: those entries have `unverified: true`, and a result classified from such an
+entry carries `unverified: true` and `fallbackEligible: false`.
 
 A code that is not in the table used to be `rejected` (`MELIPAYAMAK_<code>`); it is now `UNKNOWN`
 (`UNPARSEABLE_RESPONSE`, with the code in `providerCode`).

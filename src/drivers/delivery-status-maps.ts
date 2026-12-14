@@ -21,8 +21,13 @@ const s = (
  * unverified: the documented delivery codes are below, but the REST
  * `GetDeliveries2` page also lists return value 1 as "recId not found" and 10
  * as "internal error", which collides with 1 = delivered. Every entry stays
- * `unverified` until a live lookup (including one for a bogus recId) is
- * recorded. Negative, null and unlisted values map to UNKNOWN.
+ * `unverified` until a live lookup of a real recId is recorded. Negative, null
+ * and unlisted values map to UNKNOWN.
+ *
+ * Live 2026-12-14: an unknown recId returns `Value` "-2" with `RetStatus` 35
+ * ("InvalidData"), for both the form body with `recId` and the JSON body with
+ * `recID`; `getStatus` reports that as a failed lookup, not a status. So the
+ * page's "1 = recId not found" does not collide with 1 = delivered in practice.
  */
 export const MELIPAYAMAK_DELIVERY_STATUSES: StatusMap = Object.freeze({
   "0": s("PENDING", "Sent to the operator", true),

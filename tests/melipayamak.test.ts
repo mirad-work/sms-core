@@ -197,13 +197,12 @@ describe("Melipayamak success test", () => {
 describe("Melipayamak error table", () => {
   it.each([
     ["18", "RECIPIENT"],
-    ["-18", "RECIPIENT"],
     ["35", "RECIPIENT"],
     ["-35", "RECIPIENT"],
     ["16", "RECIPIENT"],
     ["-4", "PATTERN"],
-    ["4", "PATTERN"],
     ["-10", "PATTERN"],
+    ["-2", "PROVIDER"],
     ["2", "CREDIT"],
     ["0", "ACCOUNT"],
     ["110", "ACCOUNT"],
@@ -236,7 +235,8 @@ describe("Melipayamak error table", () => {
     expect(verified.result.unverified).toBeUndefined();
   });
 
-  it("keeps every entry consistent and flags all but the sign-free code 0", () => {
+  it("keeps every entry consistent and flags all but the live-verified codes", () => {
+    const verified = new Set(["0", "18", "-2", "-4", "-10"]);
     const entries = Object.entries(MELIPAYAMAK_SEND_ERRORS);
     expect(entries.length).toBeGreaterThan(30);
 
@@ -250,7 +250,7 @@ describe("Melipayamak error table", () => {
         "ACCOUNT",
         "PROVIDER",
       ]).toContain(value.category);
-      expect(value.unverified).toBe(key !== "0");
+      expect(value.unverified).toBe(!verified.has(key));
     });
   });
 
@@ -261,7 +261,7 @@ describe("Melipayamak error table", () => {
     });
     expect(lookupMelipayamakSendError("-10")).toMatchObject({
       category: "PATTERN",
-      unverified: true,
+      unverified: false,
     });
     expect(lookupMelipayamakSendError(REC_ID)).toBeUndefined();
     expect(lookupMelipayamakSendError("toString")).toBeUndefined();

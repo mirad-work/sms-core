@@ -519,13 +519,18 @@ describe("fallbackEligible", () => {
   };
 
   it("is true only for definite, verified, non-recipient faults", async () => {
-    // Melipayamak: only code 0 is verified.
+    // Melipayamak: 0, 18, -2, -4 and -10 are verified against live responses.
     await expect(meli("0")).resolves.toMatchObject({
       state: "REJECTED",
       fault: "ACCOUNT",
       fallbackEligible: true,
     });
     await expect(meli("-4")).resolves.toMatchObject({
+      state: "REJECTED",
+      fault: "PATTERN",
+      fallbackEligible: true,
+    });
+    await expect(meli("-5")).resolves.toMatchObject({
       state: "REJECTED",
       fault: "PATTERN",
       unverified: true,

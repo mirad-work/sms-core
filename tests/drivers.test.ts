@@ -118,7 +118,7 @@ describe("provider protocol contracts", () => {
   it("classifies Melipayamak invalid mobile as terminal recipient failure", async () => {
     const http = client();
     http.request.mockResolvedValue(
-      response({ Value: "-18", RetStatus: 0, StrRetStatus: "Error" }),
+      response({ Value: "18", RetStatus: 1, StrRetStatus: "Ok" }),
     );
     const provider = new MelipayamakDriver(
       { url: "https://example.test/", username: "user", password: "pass" },

@@ -24,6 +24,16 @@ import { SmsFault } from "../interfaces/sms-outcome.interface";
  *
  * After live verification: fix the sign, drop `unverified`, and delete the
  * `legacy-sign` twin of each confirmed code.
+ *
+ * Live record of 2026-12-14 (no-delivery probes, `--no-delivery`): `0`, `18`,
+ * `-2`, `-4` and `-10` came back exactly as the page prints them, with both
+ * signs represented, so the page's signs look real. Also seen:
+ *
+ * - `RetStatus` is `1` / `"Ok"` for `18` (invalid number) and `35` /
+ *   `"InvalidData"` for the negative codes: only `Value` decides the outcome;
+ * - the provider checks the recipient count (`-2`), the bodyId (`-4`) and links
+ *   in the variables (`-10`) before the number (`18`); the number comes before
+ *   the variable count, so `-5` still needs a valid recipient to confirm.
  */
 export interface IMelipayamakErrorEntry {
   /** Exact `Value` returned by the provider. */
@@ -53,7 +63,7 @@ const entry = (
 });
 
 const ENTRIES: IMelipayamakErrorEntry[] = [
-  // Docs and the old driver agree and there is no sign: treated as verified.
+  // Docs and the old driver agree and there is no sign. Seen live 2026-12-14.
   entry("0", "Invalid username or password", "ACCOUNT", "docs", false),
 
   // --- Documentation reading (sign as printed on the page) ---
@@ -65,13 +75,13 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
     "docs",
     true,
   ),
-  // unverified: sign (page -2; old driver 2)
+  // Verified live 2026-12-14 (two recipients in one request).
   entry(
     "-2",
     "Only one mobile number is allowed per request",
     "PROVIDER",
     "docs",
-    true,
+    false,
   ),
   // unverified: sign (page -3; old driver 3)
   entry(
@@ -81,8 +91,8 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
     "docs",
     true,
   ),
-  // unverified: sign (page -4; old driver 4)
-  entry("-4", "Invalid or unapproved pattern bodyId", "PATTERN", "docs", true),
+  // Verified live 2026-12-14 (unknown bodyId).
+  entry("-4", "Invalid or unapproved pattern bodyId", "PATTERN", "docs", false),
   // unverified: sign AND meaning. Collision: old driver read -5 as "insufficient credit".
   entry(
     "-5",
@@ -110,14 +120,14 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
     true,
     "pre-0.7.0 driver meaning for -7: message contains filtered words",
   ),
-  // unverified: sign AND meaning. New in 0.7.0 ("variables contain a link").
-  // Collision: old driver read -10 as "user account is not active".
+  // Verified live 2026-12-14 (a URL as the first variable). The old driver's
+  // reading of -10 ("user account is not active") was wrong.
   entry(
     "-10",
     "Pattern variables contain a link",
     "PATTERN",
     "docs",
-    true,
+    false,
     "pre-0.7.0 driver meaning for -10: user account is not active",
   ),
   // unverified: sign AND meaning. Collision: old driver read 2 as "only one mobile number per request".
@@ -150,8 +160,8 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   entry("16", "No recipient number found", "RECIPIENT", "docs", true),
   // unverified: sign and meaning (new in 0.7.0)
   entry("17", "Message text is empty", "PATTERN", "docs", true),
-  // unverified: sign (page 18; old driver -18)
-  entry("18", "Invalid mobile number", "RECIPIENT", "docs", true),
+  // Verified live 2026-12-14 (a four-digit number), with RetStatus 1 "Ok".
+  entry("18", "Invalid mobile number", "RECIPIENT", "docs", false),
   // unverified: sign and meaning (page: 19 hourly limit; old driver: -19 daily limit)
   entry("19", "Send limit reached", "PROVIDER", "docs", true),
   // unverified: sign and meaning (new in 0.7.0). The docs also say the shared
@@ -206,13 +216,6 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
     true,
   ),
   entry(
-    "4",
-    "Invalid or unapproved pattern bodyId",
-    "PATTERN",
-    "legacy-sign",
-    true,
-  ),
-  entry(
     "5",
     "Pattern variables do not match the approved pattern",
     "PATTERN",
@@ -223,7 +226,6 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   entry("-12", "User documents are incomplete", "ACCOUNT", "legacy-sign", true),
   entry("-16", "No recipient number found", "RECIPIENT", "legacy-sign", true),
   entry("-17", "Message text is empty", "PATTERN", "legacy-sign", true),
-  entry("-18", "Invalid mobile number", "RECIPIENT", "legacy-sign", true),
   entry("-19", "Send limit reached", "PROVIDER", "legacy-sign", true),
   entry(
     "-35",

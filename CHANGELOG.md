@@ -40,11 +40,14 @@ See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking chan
   `SMS_MELIPAYAMAK_API_KEY` now fills `apiKey`.
 - **Melipayamak error table** in one place (`MELIPAYAMAK_SEND_ERRORS`), with a fault per code, the
   previously missing codes (35 blacklisted recipient, 16, 17, -10 "variables contain a link", -111)
-  and an `unverified` flag on every entry whose sign or meaning is not confirmed live.
+  and an `unverified` flag on every entry whose sign or meaning is not confirmed live. Confirmed
+  against live responses: `0`, `18`, `-2`, `-4`, `-10`; `RetStatus` is `1` ("Ok") even for `18`, so
+  only `Value` decides the outcome.
 - `fallback.disabled` (`SMS_FALLBACK_DISABLED=true`): a hard switch that a per-message
   `fallback: true` cannot override.
 - `maskPhone`, `redactPhones`, `redactLogData`, `redactProviderPayload`, `toIranNationalMobile`.
-- `scripts/record-live-responses.mjs` to record sanitized raw provider responses.
+- `scripts/record-live-responses.mjs` to record sanitized raw provider responses; `--no-delivery`
+  runs only calls that cannot reach a phone (invalid number, unknown recId, credit).
 - Kavenegar, SMS.ir and IPPanel provider error codes are classified into faults; Kavenegar and
   SMS.ir error envelopes returned with an HTTP 4xx status are now read.
 
@@ -68,6 +71,8 @@ See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking chan
   `MessageValidationException`.
 - Several Melipayamak codes changed meaning to follow the provider documentation (`2`, `6`, `-5`,
   `-6`, `-7`, `-10`).
+- Melipayamak `-18` and `4`, the pre-0.7.0 spellings of "invalid mobile number" and "invalid
+  bodyId", are no longer recognised (they now give `UNKNOWN`): the provider returns `18` and `-4`.
 - **`ACCEPTED` always carries the exact `messageId`.** `HttpClient` parses JSON with
   `parseJsonLossless` (exported), which keeps integers of 16 or more digits as strings, so a long
   numeric recId or message id survives digit for digit. A success answer without a readable id is
