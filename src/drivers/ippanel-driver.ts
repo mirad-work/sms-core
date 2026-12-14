@@ -4,7 +4,10 @@ import { IIppanelConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
 import { HttpException } from "../exceptions/sms-exceptions";
 import { DriverType } from "../types/driver-types";
-import { maskPhone } from "../utils/phone-mask";
+import {
+  ISmsCallOptions,
+  ISmsDriverOptions,
+} from "../interfaces/sms-outcome.interface";
 import { buildNamedParameters, ippanelLegacyName } from "./pattern-tokens";
 
 /**
@@ -43,8 +46,12 @@ export class IppanelDriver extends BaseSmsDriver {
   protected readonly driverType = DriverType.IPPANEL;
   private readonly ippanelConfig: IIppanelConfig;
 
-  constructor(config: IIppanelConfig, httpClient: IHttpClient) {
-    super(config, httpClient);
+  constructor(
+    config: IIppanelConfig,
+    httpClient: IHttpClient,
+    options?: ISmsDriverOptions,
+  ) {
+    super(config, httpClient, options);
     this.ippanelConfig = config;
   }
 
@@ -64,7 +71,11 @@ export class IppanelDriver extends BaseSmsDriver {
   /**
    * Send a template-based SMS message (OTP/verification)
    */
-  async verify(message: ISmsMessage): Promise<ISmsResponse> {
+  async verify(
+    message: ISmsMessage,
+    options: ISmsCallOptions = {},
+  ): Promise<ISmsResponse> {
+    const startedAt = Date.now();
     try {
       this.validateMessage(message);
       this.requirePattern(message);
@@ -72,21 +83,24 @@ export class IppanelDriver extends BaseSmsDriver {
       const url = this.buildUrl("api/v1/sms/pattern/normal/send");
       const payload = this.buildVerifyPayload(message);
 
-      this.log("info", "Sending verification SMS via IPPanel", {
-        to: maskPhone(message.to),
-        template: message.template,
-      });
-
+      this.logSubmit(message);
       const response = await this.handleHttpRequest(() =>
         this.httpClient.post<IppanelApiResponse>(url, payload, {
           headers: this.buildHeaders(),
+          signal: options.signal,
+          timeout: options.timeout,
         }),
       );
 
-      return this.processIppanelResponse(response.data);
+      return this.logOutcome(
+        message,
+        this.processIppanelResponse(response.data),
+        startedAt,
+      );
     } catch (error) {
       // A 4xx with an IPPanel envelope is a definite provider answer. A 5xx
       // may come from a gateway after the request was forwarded: stay UNKNOWN.
+      let outcome: ISmsResponse | undefined;
       if (
         error instanceof HttpException &&
         error._status &&
@@ -99,14 +113,17 @@ export class IppanelDriver extends BaseSmsDriver {
           typeof responseData === "object" &&
           "code" in responseData
         ) {
-          return this.processIppanelResponse(
+          outcome = this.processIppanelResponse(
             responseData as IppanelApiResponse,
           );
         }
       }
 
-      this.log("error", "IPPanel submission failed");
-      return this.createExceptionResponse(error);
+      return this.logOutcome(
+        message,
+        outcome || this.createExceptionResponse(error),
+        startedAt,
+      );
     }
   }
 
@@ -182,16 +199,31 @@ export class IppanelDriver extends BaseSmsDriver {
       }
 
       const code = response.code;
+      // Only codes with one clear meaning are classified; the rest (including
+      // 5xx and the catch-all 400/422 envelopes) are not proven refusals.
+      const fault =
+        code === 401 || code === 403
+          ? ("ACCOUNT" as const)
+          : code === 422
+            ? ("PATTERN" as const)
+            : undefined;
+      if (!fault) {
+        return this.createUnclassifiedResponse(
+          errorMessage,
+          `IPPANEL_${code}`,
+          response,
+          String(code),
+        );
+      }
+
       return this.createErrorResponse(
         errorMessage,
         `IPPANEL_${code}`,
         response,
         "provider_rejection",
-        code >= 500 ? "unknown" : "rejected",
-        {
-          rejection: code === 401 || code === 403 ? "ACCOUNT" : "OTHER",
-          providerCode: String(code),
-        },
+        "rejected",
+        // unverified: IPPanel codes are not checked against live responses.
+        { fault, providerCode: String(code), unverified: true },
       );
     }
   }

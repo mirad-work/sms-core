@@ -25,9 +25,9 @@ const result = await sms.verify({
 });
 ```
 
-Node.js 18 or newer is required. `success: true` (`certainty: "ACCEPTED"`) means the provider
-accepted the submission. It does not prove handset delivery; poll
-[delivery status](#delivery-status) for that.
+Node.js 18 or newer is required. `success: true` (`state: "ACCEPTED"`) means the provider accepted
+the submission. It does not prove handset delivery; poll [delivery status](#delivery-status) for
+that.
 
 ## Providers
 
@@ -46,15 +46,15 @@ because its URL, authentication, payload, and response differ.
 Melipayamak accepts the panel password or a web-service ApiKey. The ApiKey is sent in place of the
 password on the same REST host, and `username` is always required; when both are configured the
 ApiKey is used. This follows the provider's error 110 ("use the ApiKey instead of the password"),
-which is its only documentation: the ApiKey path is **not yet verified against the live API**, and no
-separate console API base URL is implemented. `url` stays configurable.
+which is its only documentation: the ApiKey path is **not yet verified against the live API**, and
+no separate console API base URL is implemented. `url` stays configurable.
 
 ## Pattern sends
 
 `verify()` sends one pattern (template) message. Arguments are exact: nothing is dropped, reordered
 or guessed. A missing, `null`, empty or whitespace-only value, a value that is not a string or a
 number, or a value the provider cannot carry rejects the message **before** any request is made
-(`certainty: "REJECTED"`, `rejection: "PATTERN"`).
+(`state: "NOT_SUBMITTED"`, `fault: "PATTERN"`).
 
 ```typescript
 // Melipayamak: an ordered array. Values must not contain ';' (the wire separator).
@@ -88,41 +88,61 @@ validatePatternTokens(DriverType.KAVENEGAR, { token: "a b" });
 // { valid: false, errorCode: "INVALID_TOKEN_VALUE", error: "Kavenegar 'token' must not contain whitespace" }
 ```
 
-## Outcome certainty
+## Send outcomes
 
-Every send result states what is known about the submission:
+Every send result states what is known about the submission in `state`:
 
-| `certainty` | Meaning                                    | Also set                                 | May the caller send again?             |
-| ----------- | ------------------------------------------ | ---------------------------------------- | -------------------------------------- |
-| `ACCEPTED`  | The provider took the message.             | `messageId` (provider message id)        | No                                     |
-| `REJECTED`  | The message was definitely **not** sent.   | `rejection`, `providerCode`, `errorCode` | Yes, unless `rejection` is `RECIPIENT` |
-| `UNKNOWN`   | The message may or may not have been sent. | `failureKind`, `errorCode`               | **No.** Reconcile instead.             |
+| `state`         | Meaning                                                      | Also set                                                 |
+| --------------- | ------------------------------------------------------------ | -------------------------------------------------------- |
+| `ACCEPTED`      | The provider took the message.                               | `messageId` (provider message id)                        |
+| `REJECTED`      | The provider answered and refused it.                        | `fault`, `fallbackEligible`, `providerCode`, `errorCode` |
+| `NOT_SUBMITTED` | The request provably never left.                             | `fallbackEligible`, `errorCode`, sometimes `fault`       |
+| `UNKNOWN`       | The message may or may not have been sent. **Never resend.** | `errorCode`, `failureKind`                               |
 
-`rejection` is one of:
+What produces each state:
 
-- `RECIPIENT`: invalid, missing or blacklisted number. Another provider cannot fix it.
-- `PATTERN`: unknown or unapproved pattern, wrong or malformed arguments.
-- `CREDIT`: no credit.
-- `ACCOUNT`: credentials, access, allowed IP, account state.
-- `OTHER`: anything else, including bare HTTP 4xx and a connection that was never opened.
+- `NOT_SUBMITTED`: validation that fails before any I/O (`fault` is `PATTERN` or `RECIPIENT`), a
+  call whose `AbortSignal` was already aborted (`ABORTED_BEFORE_SEND`), and a connection that was
+  never established (DNS failure or connection refused: `NETWORK_NOT_SENT`).
+- `REJECTED`: a provider error code the driver has a classification for, and a bare HTTP 4xx (except
+  408).
+- `UNKNOWN`: everything ambiguous. A timeout, a connection lost or a call aborted after the request
+  left (`ABORTED`), HTTP 5xx and 408 (a gateway may already have forwarded the request), a response
+  the driver cannot interpret (`UNPARSEABLE_RESPONSE`, including a Melipayamak "Ok" envelope without
+  a recId), and a provider code the driver has no classification for.
 
-What produces each certainty:
+`fault` is one of `RECIPIENT` (invalid, missing or blacklisted number), `PATTERN` (unknown or
+unapproved pattern, wrong or malformed arguments), `CREDIT`, `ACCOUNT` (credentials, access, allowed
+IP, account state) or `PROVIDER` (anything else on the provider's side).
 
-- `REJECTED`: local validation, a provider error code, HTTP 4xx (except 408), and a connection that
-  never opened (DNS failure or connection refused: `errorCode: "NETWORK_NOT_SENT"`).
-- `UNKNOWN`: a timeout, a network failure after the request left, HTTP 5xx and 408 (a gateway may
-  already have forwarded the request), and a response the driver cannot interpret
-  (`errorCode: "UNPARSEABLE_RESPONSE"`), including an "Ok" envelope without a message id on
-  Melipayamak.
+`fallbackEligible` is `true` only when trying another provider is safe **and** justified: a
+`REJECTED` or `NOT_SUBMITTED` outcome that is not the recipient's fault and does not rest on a
+provider code that is still unverified. It is always `false` for `UNKNOWN`, for `RECIPIENT`, for a
+call the caller aborted, for a bare HTTP 4xx other than 401, 402, 403 and 429, and for any result
+with `unverified: true`. Until the Melipayamak table is verified live, only its code `0` is
+fallback-eligible.
 
 A Melipayamak send is `ACCEPTED` only when `Value` is a numeric recId longer than 15 digits.
-`unverified: true` on a result means its `rejection` came from a provider code whose sign or meaning
-has not yet been confirmed against live responses (see
-[Provider code tables](#provider-code-tables)).
 
-`success`, `submissionStatus` (`accepted`/`rejected`/`unknown`) and `failureKind` are still set.
-`resolveCertainty(response)` derives the certainty of a response from a custom driver that only sets
-the older fields.
+Results carry **no raw provider payload**. `success`, `submissionStatus` and `failureKind` are still
+set; in the three-value `submissionStatus`, `NOT_SUBMITTED` appears as `rejected`.
+`resolveSubmissionState(response)` derives the state of a response from a custom driver that only
+sets the older fields.
+
+### Cancellation, timeouts and retries
+
+Every network call takes an optional `{ signal, timeout }`:
+
+```typescript
+const controller = new AbortController();
+const sent = await driver.verify(message, { signal: controller.signal, timeout: 8_000 });
+await driver.getStatus(sent.messageId!, { signal: controller.signal });
+```
+
+Each call is bounded by `timeout` (default: the `HttpClient` timeout, 10 s). A send makes exactly
+one request: the library never retries a submission, and it does not retry status or credit lookups
+either. Aborting before the request is made gives `NOT_SUBMITTED`; aborting a send in flight gives
+`UNKNOWN`.
 
 ### One driver per connection
 
@@ -135,39 +155,99 @@ import { HttpClient, MelipayamakDriver } from "@mirad-work/sms-core";
 const driver = new MelipayamakDriver(
   { url: "https://rest.payamak-panel.com/api/SendSMS/", username, apiKey },
   new HttpClient(10_000),
+  { logger: (event) => log.info(event) },
 );
 
-const sent = await driver.verify({ to, template: patternCode, tokens: args });
-if (sent.certainty === "ACCEPTED") {
-  const status = await driver.getStatus(sent.messageId!);
-}
+const sent = await driver.verify(
+  { to: "+989120000000", template: patternCode, tokens: args, requestId: attemptId },
+  { signal },
+);
+// sent.state:
+//   "ACCEPTED"      → sent.messageId
+//   "REJECTED"      → sent.fault, sent.fallbackEligible, sent.errorCode
+//   "NOT_SUBMITTED" → sent.errorCode, sent.fallbackEligible
+//   "UNKNOWN"       → sent.errorCode; do not resend
 ```
 
-Drivers never throw for a failed send or a failed status lookup; they return a result.
+Drivers never throw for a failed send, status lookup or credit lookup; they return a result.
+
+### Destination numbers
+
+Pass E.164 (`+989120000000`). Each driver converts to what its provider expects
+(`capabilities.phoneFormat`): Melipayamak, Kavenegar and SMS.ir receive the national form
+`09120000000` (`+98`, `0098`, `98`, `0` and bare `9...` inputs are all accepted); IPPanel receives
+the number as given. A number that is not an Iranian mobile is passed through unchanged.
+
+### Logging and debugging
+
+Drivers report through a logger that receives **safe events only**: ids, normalised codes and a
+masked destination. An event never contains a full phone number, a credential, pattern arguments or
+a message body.
+
+```typescript
+new SmsService({ ...config, logger: (event) => log.info(event) });
+// { level: "info", event: "submit.start", driver: "melipayamak", requestId, to: "+989***0000", template }
+// { level: "warn", event: "submit.result", driver, requestId, to, template, state: "REJECTED",
+//   fault: "CREDIT", code: "KAVENEGAR_418", providerCode: "418", durationMs: 212 }
+```
+
+Without a `logger` the events go to the console in the same masked form; `logger: false` silences
+them. Events are `submit.start`, `submit.result`, `status.result`, `status.failed`, `credit.result`
+and `credit.failed`.
+
+`debug` is an opt-in hook for troubleshooting. It receives a **redacted** copy of each provider
+response body (`{ driver, operation, payload }`): phone numbers are masked, and message text and
+pattern arguments are removed.
 
 ## Delivery status
 
 ```typescript
 const status = await sms.getStatus(messageId); // default driver
-const many = await sms.getStatuses([id1, id2], DriverType.KAVENEGAR);
-// { messageId, status, supported, providerCode, providerStatusText, unverified?, error?, errorCode? }
+const many = await sms.getStatuses([id1, id2], DriverType.KAVENEGAR, { signal });
+// { messageId, status, supported, providerCode, observedAt, unverified?, error?, errorCode? }
 ```
 
 `status` is `PENDING`, `DELIVERED`, `UNDELIVERED`, `BLOCKED` or `UNKNOWN`. `providerCode` is the raw
 provider code. A lookup that fails (transport, HTTP, provider error) returns `UNKNOWN` with `error`
 and `errorCode`; it does not throw. A driver without status support returns `supported: false` with
 `errorCode: "STATUS_NOT_SUPPORTED"`; check `capabilities.status` first.
+`capabilities.statusRetentionHours` says how long a provider keeps a status queryable.
 
-| Driver      | Lookup                                     | Mapping                                                                                                |
-| ----------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| Melipayamak | `GetDeliveries2` by recId, one per call    | 0, 8 `PENDING`; 1 `DELIVERED`; 2, 3, 16 `UNDELIVERED`; 5, 100 and anything else `UNKNOWN`. Unverified. |
-| Kavenegar   | `sms/status`, up to 500 ids per call, 48 h | 1, 2, 4, 5 `PENDING`; 10 `DELIVERED`; 6, 11, 13 `UNDELIVERED`; 14 `BLOCKED`; 100 `UNKNOWN`.            |
-| SMS.ir      | `GET send/{messageId}`                     | `deliveryState` 1 `DELIVERED`; 2, 4, 6 `UNDELIVERED`; 3, 5 `PENDING`; 7 `BLOCKED`. Unverified.         |
-| IPPanel     | not supported                              | `supported: false`                                                                                     |
-| Mock        | in memory                                  | `IMockConfig.deliveryStatus` (default `DELIVERED`) for ids it issued                                   |
+| Driver      | Lookup                                  | Retention | Mapping                                                                                                |
+| ----------- | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| Melipayamak | `GetDeliveries2` by recId, one per call | unknown   | 0, 8 `PENDING`; 1 `DELIVERED`; 2, 3, 16 `UNDELIVERED`; 5, 100 and anything else `UNKNOWN`. Unverified. |
+| Kavenegar   | `sms/status`, up to 500 ids per call    | 48 h      | 1, 2, 4, 5 `PENDING`; 10 `DELIVERED`; 6, 11, 13 `UNDELIVERED`; 14 `BLOCKED`; 100 `UNKNOWN`.            |
+| SMS.ir      | `GET send/{messageId}`                  | unknown   | `deliveryState` 1 `DELIVERED`; 2, 4, 6 `UNDELIVERED`; 3, 5 `PENDING`; 7 `BLOCKED`. Unverified.         |
+| IPPanel     | not supported                           |           | `supported: false`                                                                                     |
+| Mock        | any `mock-...` id                       | unknown   | `IMockConfig.deliveryStatus` (default `DELIVERED`)                                                     |
 
 Results from an unverified mapping carry `unverified: true`. Melipayamak recIds are longer than
 JavaScript's safe integer range: keep message ids as strings.
+
+## Credit and client references
+
+```typescript
+const credit = await sms.getCredit(); // or driver.getCredit({ signal })
+// { supported: true, value: 1520.5, unit: "SMS", observedAt: "2026-...", unverified: true }
+```
+
+| Driver      | Lookup               | Unit  |
+| ----------- | -------------------- | ----- |
+| Melipayamak | `GetCredit`          | `SMS` |
+| Kavenegar   | `account/info`       | `IRR` |
+| SMS.ir      | `GET credit`         | `SMS` |
+| IPPanel     | not supported        |       |
+| Mock        | `IMockConfig.credit` | `SMS` |
+
+The three real lookups are implemented from the providers' documentation and are flagged
+`unverified` until checked live. A failed lookup returns `supported: true` with `error` and no
+`value`.
+
+`inquireByClientReference(ref)` exists on every driver, but no provider operation used by this
+library has a reliable client reference, so it always returns `supported: false`
+(`CLIENT_REFERENCE_NOT_SUPPORTED`). `capabilities.clientReference` declares this per operation:
+Melipayamak `BaseServiceNumber` has none; Kavenegar has `localid` on `sms/send` only, not on
+`verify/lookup`; SMS.ir `send/verify` has none.
 
 ## Capabilities
 
@@ -181,7 +261,10 @@ SMS_DRIVER_CAPABILITIES[DriverType.KAVENEGAR];
 // {
 //   driver: "kavenegar", pattern: true, text: false,
 //   status: true, batchStatus: true, maxStatusBatch: 500, statusMappingVerified: true,
-//   clientReference: false, creditBalance: false,
+//   statusRetentionHours: 48,
+//   clientReference: { patternSend: false, textSend: false, note: "..." },
+//   credit: { supported: true, unit: "IRR", verified: false },
+//   phoneFormat: "national",
 //   tokens: {
 //     style: "slots", preferredForm: "object", maxTokens: 5, maxLength: 100,
 //     forbiddenSubstrings: [], allowEmpty: false,
@@ -190,27 +273,31 @@ SMS_DRIVER_CAPABILITIES[DriverType.KAVENEGAR];
 // }
 ```
 
-| Flag                    | Melipayamak  | Kavenegar | SMS.ir  | IPPanel | Mock    |
-| ----------------------- | ------------ | --------- | ------- | ------- | ------- |
-| `pattern`               | yes          | yes       | yes     | yes     | yes     |
-| `text`                  | no           | no        | no      | no      | no      |
-| `status`                | yes          | yes       | yes     | no      | yes     |
-| `batchStatus`           | no           | yes (500) | no      | no      | no      |
-| `statusMappingVerified` | no           | yes       | no      | no      | yes     |
-| `clientReference`       | no           | no        | no      | no      | no      |
-| `creditBalance`         | no           | no        | no      | no      | no      |
-| `tokens.style`          | `positional` | `slots`   | `named` | `named` | `named` |
-| `tokens.separator`      | `;`          |           |         |         |         |
+| Flag                          | Melipayamak  | Kavenegar   | SMS.ir      | IPPanel     | Mock        |
+| ----------------------------- | ------------ | ----------- | ----------- | ----------- | ----------- |
+| `pattern`                     | yes          | yes         | yes         | yes         | yes         |
+| `text`                        | no           | no          | no          | no          | no          |
+| `status`                      | yes          | yes         | yes         | no          | yes         |
+| `batchStatus`                 | no           | yes (500)   | no          | no          | no          |
+| `statusMappingVerified`       | no           | yes         | no          | no          | yes         |
+| `statusRetentionHours`        | `"unknown"`  | 48          | `"unknown"` | `"unknown"` | `"unknown"` |
+| `clientReference.patternSend` | no           | no          | no          | no          | no          |
+| `credit.supported` (unit)     | yes (`SMS`)  | yes (`IRR`) | yes (`SMS`) | no          | yes (`SMS`) |
+| `credit.verified`             | no           | no          | no          | no          | yes         |
+| `phoneFormat`                 | `national`   | `national`  | `national`  | `as-given`  | `as-given`  |
+| `tokens.style`                | `positional` | `slots`     | `named`     | `named`     | `named`     |
+| `tokens.separator`            | `;`          |             |             |             |             |
 
 ### Provider code tables
 
 The Melipayamak send error table lives in one place, `src/drivers/melipayamak-errors.ts`, and is
-exported as `MELIPAYAMAK_SEND_ERRORS`. Each entry has a `category` and an `unverified` flag. The
-provider's documentation and the pre-0.7.0 driver disagree about the sign of most codes, so every
-entry except `0` is `unverified` until checked against recorded live responses. Recipient codes (16,
-18, 35) are listed under both signs, so a recipient problem is classified `RECIPIENT` whichever sign
-is real. The delivery-status tables are exported as `MELIPAYAMAK_DELIVERY_STATUSES`,
-`KAVENEGAR_DELIVERY_STATUSES` and `SMSIR_DELIVERY_STATUSES`.
+exported as `MELIPAYAMAK_SEND_ERRORS`. Each entry has a `category` (a `fault`) and an `unverified`
+flag. The provider's documentation and the pre-0.7.0 driver disagree about the sign of most codes,
+so every entry except `0` is `unverified` until checked against recorded live responses: such a
+result is still `REJECTED` with its `fault`, but carries `unverified: true` and is never
+fallback-eligible. Recipient codes (16, 18, 35) are listed under both signs, so a recipient problem
+is classified `RECIPIENT` whichever sign is real. The delivery-status tables are exported as
+`MELIPAYAMAK_DELIVERY_STATUSES`, `KAVENEGAR_DELIVERY_STATUSES` and `SMSIR_DELIVERY_STATUSES`.
 
 `scripts/record-live-responses.mjs` records sanitized raw responses (credentials removed, phone
 numbers masked) into `live-responses/` for that check. It sends real SMS, so it does nothing without
@@ -248,20 +335,21 @@ const sms = new SmsService({
 ```
 
 The explicit message driver is first; otherwise the default is first. Names are de-duplicated.
-Missing/invalid configurations are recorded as `skipped`. Only a `REJECTED` outcome whose
-`rejection` is not `RECIPIENT` advances to the next driver. An `UNKNOWN` outcome (timeout, network
-loss after send, HTTP 5xx, unparseable response) stops immediately with
-`SUBMISSION_OUTCOME_UNKNOWN`, because another submission could duplicate the SMS. A `RECIPIENT`
-rejection is terminal too. When every candidate rejects or is skipped, the result uses
-`ALL_DRIVERS_FAILED`.
+Missing/invalid configurations are recorded as `skipped`. Only an outcome with
+`fallbackEligible: true` advances to the next driver: a definite, verified, non-recipient
+`REJECTED`, or a `NOT_SUBMITTED` that the caller did not cause by aborting. An `UNKNOWN` outcome
+stops immediately with `SUBMISSION_OUTCOME_UNKNOWN`, because another submission could duplicate the
+SMS. A `RECIPIENT` fault and a rejection resting on an unverified provider code are terminal too.
+When the caller aborts between attempts no further attempt is started. When every candidate fails or
+is skipped, the result uses `ALL_DRIVERS_FAILED`.
 
 To switch in-call fallback off entirely, for example when the caller does its own fallback across
 connections, set `fallback: { disabled: true }` (or `SMS_FALLBACK_DISABLED=true`). Unlike
 `enabled: false`, a message that sets `fallback: true` cannot override it.
 
-Fallback responses include `requestId`, final `driver`, `certainty`, `submissionStatus`, and
-sanitized `attempts`. Attempt records contain no recipient, content, tokens, credentials, or raw
-provider response.
+Fallback responses include `requestId`, final `driver`, `state`, `submissionStatus`, and sanitized
+`attempts`. Attempt records contain no recipient, content, tokens, credentials, or raw provider
+response.
 
 ### Provider-specific templates
 
@@ -334,9 +422,10 @@ const rejected = new SmsService(SmsConfigManager.createForTesting({ failureMode:
 const ambiguous = new SmsService(SmsConfigManager.createForTesting({ failureMode: "timeout" }));
 ```
 
-Mock failure modes are `rejected`, `timeout`, `network`, and `unexpected`; `deliveryStatus` sets
-what `getStatus()` reports. Every driver implements `ISmsDriver.verify`; `getStatus`, `getStatuses`
-and `capabilities` are optional on the interface and implemented by every built-in driver.
+Mock failure modes are `rejected`, `timeout`, `network`, and `unexpected`; `deliveryStatus` and
+`credit` set what `getStatus()` and `getCredit()` report. Every driver implements
+`ISmsDriver.verify`; `getStatus`, `getStatuses`, `getCredit`, `inquireByClientReference` and
+`capabilities` are optional on the interface and implemented by every built-in driver.
 `SmsDriverFactory` accepts an optional `IHttpClient` for deterministic protocol tests.
 
 ```bash
@@ -351,12 +440,11 @@ keys, passwords, recipients, or production OTPs. Treat `SUBMISSION_OUTCOME_UNKNO
 reconciliation case; do not immediately resubmit the same OTP. Raw Kavenegar URLs must not be logged
 because the API key and the recipient are part of the URL.
 
-### Phone numbers in logs
+### Phone numbers and payloads
 
 The library never writes a full recipient number to its logs or into `error` strings: numbers are
-masked as `0912***4567`. `maskPhone`, `redactPhones` and `redactLogData` are exported for callers.
-The raw provider response in `data` is passed through unchanged and can contain the recipient
-(Kavenegar echoes `receptor`): do not log `data`.
+masked as `0912***4567`. Results carry no raw provider response. `maskPhone`, `redactPhones`,
+`redactLogData` and `redactProviderPayload` are exported for callers.
 
 ## License
 

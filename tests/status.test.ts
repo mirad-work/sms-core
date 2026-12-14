@@ -60,7 +60,6 @@ describe("Kavenegar delivery status", () => {
       status: expected,
       supported: true,
       providerCode: String(code),
-      providerStatusText: "text",
       unverified: false,
     });
     expect(http.get.mock.calls[0][0]).toBe(
@@ -112,7 +111,11 @@ describe("Kavenegar delivery status", () => {
     expect(http.get.mock.calls[0][0]).toContain("messageid=1%2C3");
     expect(results).toMatchObject([
       { messageId: "1", status: "DELIVERED" },
-      { messageId: "bad id", status: "UNKNOWN", errorCode: "INVALID_MESSAGE_ID" },
+      {
+        messageId: "bad id",
+        status: "UNKNOWN",
+        errorCode: "INVALID_MESSAGE_ID",
+      },
       { messageId: "3", status: "BLOCKED" },
     ]);
   });

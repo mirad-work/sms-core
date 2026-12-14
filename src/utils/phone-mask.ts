@@ -68,3 +68,48 @@ export function redactLogData(value: unknown, key?: string): unknown {
 
   return value;
 }
+
+// Keys whose values are message text or pattern arguments.
+const CONTENT_KEYS = new Set([
+  "text",
+  "body",
+  "content",
+  "messagetext",
+  "processedcontent",
+  "tokens",
+  "parameters",
+  "variable",
+]);
+
+/**
+ * Redacted copy of a provider response body for the opt-in debug hook: phone
+ * numbers are masked and message text is removed. Kavenegar echoes the SMS
+ * text as `message` inside each entry, so `message` is removed wherever it
+ * sits next to a recipient or message id.
+ */
+export function redactProviderPayload(value: unknown): unknown {
+  const walk = (input: unknown, key?: string): unknown => {
+    if (key !== undefined && CONTENT_KEYS.has(key.toLowerCase())) {
+      return "[redacted]";
+    }
+    if (Array.isArray(input)) {
+      return input.map((item) => walk(item, key));
+    }
+    if (input && typeof input === "object") {
+      const record = input as Record<string, unknown>;
+      const isMessageRecord =
+        "receptor" in record || "messageid" in record || "mobile" in record;
+      const result: Record<string, unknown> = {};
+      Object.entries(record).forEach(([childKey, child]) => {
+        result[childKey] =
+          isMessageRecord && childKey.toLowerCase() === "message"
+            ? "[redacted]"
+            : walk(child, childKey);
+      });
+      return result;
+    }
+    return redactLogData(input, key);
+  };
+
+  return walk(value);
+}

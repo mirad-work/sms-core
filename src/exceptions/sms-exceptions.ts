@@ -1,4 +1,4 @@
-import type { SmsRejectionCategory } from "../interfaces/sms-outcome.interface";
+import type { SmsFault } from "../interfaces/sms-outcome.interface";
 
 /**
  * Base SMS exception class
@@ -46,11 +46,12 @@ export class SmsDriverException extends SmsException {
 export class SmsTransportException extends SmsDriverException {
   constructor(
     message: string,
-    public readonly kind: "timeout" | "network",
+    public readonly kind: "timeout" | "network" | "aborted",
     originalError?: unknown,
     /**
-     * False only when the connection was never established (DNS failure,
-     * connection refused), i.e. the request definitely did not leave.
+     * False only when it is certain the request never left: the call was
+     * aborted before it was made, or the connection was never established
+     * (DNS failure, connection refused).
      */
     public readonly requestSent = true,
   ) {
@@ -59,9 +60,13 @@ export class SmsTransportException extends SmsDriverException {
       originalError,
       kind === "timeout"
         ? "HTTP_TIMEOUT"
-        : requestSent
-          ? "NETWORK_ERROR"
-          : "NETWORK_NOT_SENT",
+        : kind === "aborted"
+          ? requestSent
+            ? "ABORTED"
+            : "ABORTED_BEFORE_SEND"
+          : requestSent
+            ? "NETWORK_ERROR"
+            : "NETWORK_NOT_SENT",
     );
     this.name = "SmsTransportException";
   }
@@ -92,15 +97,11 @@ export class MissingConfigException extends ConfigurationException {
  */
 export class MessageValidationException extends SmsException {
   /** How a driver reports this failure when it rejects the message locally. */
-  public readonly rejection: SmsRejectionCategory;
+  public readonly fault: SmsFault;
 
-  constructor(
-    message: string,
-    code?: string,
-    rejection: SmsRejectionCategory = "OTHER",
-  ) {
+  constructor(message: string, code?: string, fault: SmsFault = "PROVIDER") {
     super(message, undefined, code);
-    this.rejection = rejection;
+    this.fault = fault;
     this.name = "MessageValidationException";
   }
 }

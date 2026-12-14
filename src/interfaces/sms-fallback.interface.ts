@@ -1,5 +1,5 @@
 import { DriverType } from "../types/driver-types";
-import { SmsRejectionCategory } from "./sms-outcome.interface";
+import { SmsFault } from "./sms-outcome.interface";
 
 export type SmsSubmissionStatus = "accepted" | "rejected" | "unknown";
 
@@ -12,9 +12,13 @@ export type SmsFailureKind =
   | "validation"
   | "recipient"
   | "unparseable"
+  | "aborted"
   | "unexpected";
 
-export type SmsAttemptOutcome = SmsSubmissionStatus | "skipped";
+export type SmsAttemptOutcome =
+  | SmsSubmissionStatus
+  | "not_submitted"
+  | "skipped";
 
 /** Safe, provider-neutral audit data. It deliberately excludes message content and credentials. */
 export interface ISmsProviderAttempt {
@@ -27,8 +31,8 @@ export interface ISmsProviderAttempt {
   error?: string;
   errorCode?: string;
   failureKind?: SmsFailureKind;
-  /** Rejection category, when the attempt was a definite rejection. */
-  rejection?: SmsRejectionCategory;
+  /** Rejection category, when the attempt was a definite fault. */
+  fault?: SmsFault;
 }
 
 export interface ISmsFallbackResolverContext {

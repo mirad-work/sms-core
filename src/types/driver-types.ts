@@ -28,6 +28,8 @@ export interface HttpRequestConfig {
   headers?: Record<string, string>;
   data?: unknown;
   timeout?: number;
+  /** Cancels the request. An already-aborted signal prevents it from being made. */
+  signal?: AbortSignal;
 }
 
 /**

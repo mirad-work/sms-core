@@ -1,33 +1,39 @@
 import { DriverType } from "../types/driver-types";
 
 /**
- * How certain the library is about what the provider did with a submission.
+ * What is known about a submission.
  *
  * - `ACCEPTED`: the provider confirmed it took the message.
- * - `REJECTED`: the message was definitely NOT sent (provider refusal, local
- *   validation failure, or a connection that was never established).
- * - `UNKNOWN`: the message may or may not have been sent (timeout, network
- *   failure after the request left, HTTP 5xx, unparseable response).
- *   Never resend after `UNKNOWN`: it can duplicate an SMS.
+ * - `REJECTED`: the provider answered and definitely refused the message.
+ * - `NOT_SUBMITTED`: the library can prove the request never left (validation
+ *   failed before any I/O, the call was aborted before the request was made, or
+ *   the connection was never established).
+ * - `UNKNOWN`: the message may or may not have been sent (timeout, connection
+ *   lost or call aborted after the request left, HTTP 5xx, unparseable body,
+ *   unclassified provider code). Never resend after `UNKNOWN`.
  */
-export type SmsCertainty = "ACCEPTED" | "REJECTED" | "UNKNOWN";
+export type SmsSubmissionState =
+  | "ACCEPTED"
+  | "REJECTED"
+  | "UNKNOWN"
+  | "NOT_SUBMITTED";
 
 /**
- * Why a submission was rejected. Only present with `certainty: "REJECTED"`.
+ * Normalised cause of a `REJECTED` (or locally invalid `NOT_SUBMITTED`) send.
  *
- * - `RECIPIENT`: the recipient's number is invalid, missing or blacklisted;
- *   another provider cannot fix that.
+ * - `RECIPIENT`: the number is invalid, missing or blacklisted; another
+ *   provider cannot fix that.
  * - `PATTERN`: the pattern/template or its arguments are wrong.
  * - `CREDIT`: the account has no credit.
  * - `ACCOUNT`: credentials, access, IP or account state.
- * - `OTHER`: anything else (provider internal error, limits, HTTP 4xx...).
+ * - `PROVIDER`: anything else on the provider's side.
  */
-export type SmsRejectionCategory =
+export type SmsFault =
   | "RECIPIENT"
+  | "ACCOUNT"
   | "PATTERN"
   | "CREDIT"
-  | "ACCOUNT"
-  | "OTHER";
+  | "PROVIDER";
 
 /** Provider-neutral delivery status. */
 export type SmsDeliveryStatus =
@@ -36,6 +42,17 @@ export type SmsDeliveryStatus =
   | "UNDELIVERED"
   | "BLOCKED"
   | "UNKNOWN";
+
+/** Per-call options accepted by every network operation. */
+export interface ISmsCallOptions {
+  /**
+   * Cancels the call. Aborting before the request is made gives
+   * `NOT_SUBMITTED`; aborting a send in flight gives `UNKNOWN`.
+   */
+  signal?: AbortSignal;
+  /** Timeout for this call in milliseconds (default: the client timeout). */
+  timeout?: number;
+}
 
 /** Result of a delivery-status lookup. Lookups never throw for provider errors. */
 export interface ISmsStatusResult {
@@ -47,17 +64,100 @@ export interface ISmsStatusResult {
   supported: boolean;
   /** Raw provider status code, as a string. */
   providerCode?: string;
-  /** Raw provider status text, when the provider returns one. */
-  providerStatusText?: string;
   /** True when the code→status mapping has not been verified against live responses. */
   unverified?: boolean;
+  /** When the lookup was answered (ISO 8601). */
+  observedAt?: string;
   /** Set when the lookup itself failed (transport, HTTP, provider error). */
   error?: string;
   errorCode?: string;
-  /** Raw provider response. May contain the recipient number: do not log it. */
-  data?: unknown;
   /** Driver that answered (set by SmsService). */
   driver?: DriverType;
+}
+
+/** Unit of a credit balance. */
+export type SmsCreditUnit = "IRR" | "SMS";
+
+/** Result of a credit-balance lookup. Never throws for provider errors. */
+export interface ISmsCreditResult {
+  /** False when the driver has no credit lookup (see capabilities.credit). */
+  supported: boolean;
+  /** Remaining credit; undefined when unsupported or the lookup failed. */
+  value?: number;
+  unit?: SmsCreditUnit;
+  /** When the balance was observed (ISO 8601). */
+  observedAt: string;
+  /** True when the endpoint, field or unit is not yet verified live. */
+  unverified?: boolean;
+  error?: string;
+  errorCode?: string;
+  driver?: DriverType;
+}
+
+/** Result of asking a provider about a send by the caller's own reference. */
+export interface ISmsInquiryResult {
+  /** False when the provider operation has no reliable client reference. */
+  supported: boolean;
+  clientReference: string;
+  /** What the provider knows about that send, when supported. */
+  state?: SmsSubmissionState;
+  messageId?: string;
+  error?: string;
+  errorCode?: string;
+  driver?: DriverType;
+}
+
+/**
+ * A safe log event: ids, normalised codes and a masked destination only.
+ * It never carries a full phone number, credentials, pattern arguments or a
+ * message body.
+ */
+export interface ISmsLogEvent {
+  level: "debug" | "info" | "warn" | "error";
+  /** Stable event name, e.g. `submit.start`, `submit.result`, `status.result`. */
+  event: string;
+  driver?: DriverType;
+  requestId?: string;
+  messageId?: string;
+  /** Masked destination, e.g. `0912***4567`. */
+  to?: string;
+  /** Pattern/template identifier. */
+  template?: string;
+  state?: SmsSubmissionState;
+  fault?: SmsFault;
+  /** Normalised result code (`errorCode`). */
+  code?: string;
+  providerCode?: string;
+  status?: SmsDeliveryStatus;
+  durationMs?: number;
+}
+
+export type SmsLogger = (_event: ISmsLogEvent) => void;
+
+/**
+ * Opt-in debug event with a REDACTED copy of a provider response body: phone
+ * numbers are masked and message text is removed. Results themselves never
+ * carry raw provider payloads.
+ */
+export interface ISmsDebugEvent {
+  driver?: DriverType;
+  operation: "submit" | "status" | "credit";
+  requestId?: string;
+  httpStatus?: number;
+  payload: unknown;
+}
+
+export type SmsDebugHook = (_event: ISmsDebugEvent) => void;
+
+/** Options shared by every driver instance. */
+export interface ISmsDriverOptions {
+  /**
+   * Receives safe log events. Omit for the built-in console logger (masked);
+   * pass `false` to silence logging.
+   */
+  logger?: SmsLogger | false;
+  /** Opt-in hook receiving redacted provider payloads. Off by default. */
+  debug?: SmsDebugHook;
 }
 
 /** One named Kavenegar-style token slot. */
@@ -97,6 +197,23 @@ export interface ISmsTokenRules {
   notes?: string[];
 }
 
+/** Whether a reliable caller-chosen reference exists, per provider operation. */
+export interface ISmsClientReferenceCapability {
+  /** The pattern send implemented by `verify()`. */
+  patternSend: boolean;
+  /** A free-text send (not implemented by any driver yet). */
+  textSend: boolean;
+  note?: string;
+}
+
+export interface ISmsCreditCapability {
+  /** `getCredit()` is implemented. */
+  supported: boolean;
+  unit?: SmsCreditUnit;
+  /** False while the endpoint/field/unit is unverified against live responses. */
+  verified: boolean;
+}
+
 /** Static, credential-free description of what a driver can do. */
 export interface ISmsDriverCapabilities {
   driver: DriverType;
@@ -112,9 +229,15 @@ export interface ISmsDriverCapabilities {
   maxStatusBatch?: number;
   /** False while the status code mapping is unverified against live responses. */
   statusMappingVerified: boolean;
-  /** The provider can be asked about a send by a caller-chosen reference. */
-  clientReference: boolean;
-  /** A credit-balance lookup is implemented. */
-  creditBalance: boolean;
+  /**
+   * How long after a send the provider can still be asked for its delivery
+   * status, in hours, or `"unknown"` when the provider does not say.
+   */
+  statusRetentionHours: number | "unknown";
+  /** Client-reference support, per operation. */
+  clientReference: ISmsClientReferenceCapability;
+  credit: ISmsCreditCapability;
+  /** The destination format the driver sends; any E.164 input is converted. */
+  phoneFormat: "national" | "e164" | "as-given";
   tokens: ISmsTokenRules;
 }

@@ -6,10 +6,13 @@ import {
   SmsSubmissionStatus,
 } from "./sms-fallback.interface";
 import {
+  ISmsCallOptions,
+  ISmsCreditResult,
   ISmsDriverCapabilities,
+  ISmsInquiryResult,
   ISmsStatusResult,
-  SmsCertainty,
-  SmsRejectionCategory,
+  SmsSubmissionState,
+  SmsFault,
 } from "./sms-outcome.interface";
 
 /**
@@ -46,35 +49,56 @@ export interface ISmsMessage {
  * SMS operation response
  */
 export interface ISmsResponse {
-  /** Whether the operation was successful */
+  /** True only when `state` is `ACCEPTED`. */
   success: boolean;
   /**
-   * What is known about the submission: `ACCEPTED`, `REJECTED` (definitely not
-   * sent) or `UNKNOWN` (may have been sent; never resend). Always set by the
-   * built-in drivers and by `SmsService`.
+   * What is known about the submission:
+   * - `ACCEPTED`: the provider took the message (`messageId` is its id);
+   * - `REJECTED`: the provider answered and refused it (`fault`);
+   * - `NOT_SUBMITTED`: the request provably never left (validation, abort
+   *   before the request, connection never established);
+   * - `UNKNOWN`: it may have been sent. Never resend.
+   *
+   * Always set by the built-in drivers and by `SmsService`.
    */
-  certainty?: SmsCertainty;
-  /** Why the submission was rejected; set when `certainty` is `REJECTED`. */
-  rejection?: SmsRejectionCategory;
+  state?: SmsSubmissionState;
+  /**
+   * Normalised cause. Always set for `REJECTED`; set for `NOT_SUBMITTED` when
+   * the message itself was invalid (`RECIPIENT` or `PATTERN`).
+   */
+  fault?: SmsFault;
+  /**
+   * True only when another provider may safely be tried: a `REJECTED` or
+   * `NOT_SUBMITTED` outcome that is not the recipient's fault and does not rest
+   * on an unverified provider code. Always false for `UNKNOWN`, and false when
+   * the caller aborted the call.
+   */
+  fallbackEligible?: boolean;
   /** Raw provider result/error code, when the provider returned one. */
   providerCode?: string;
-  /** True when `rejection` comes from an error-table entry not yet verified live. */
+  /** True when `fault` comes from a provider code not yet verified live. */
   unverified?: boolean;
   /** Message ID from the provider (if available) */
   messageId?: string;
-  /** Raw response data from the provider */
+  /**
+   * @deprecated Never set by the built-in drivers since 0.7.0: results carry
+   * no raw provider payloads. Use the opt-in `debug` hook for a redacted copy.
+   */
   data?: unknown;
-  /** Error message if the operation failed */
+  /** Error message if the operation failed (phone numbers masked) */
   error?: string;
-  /** Error code if the operation failed */
+  /** Normalised result code if the operation failed */
   errorCode?: string;
   /** Correlation ID shared by every attempt. */
   requestId?: string;
   /** Driver that produced the final result. */
   driver?: DriverType;
-  /** Submission certainty; accepted does not mean delivered. */
+  /**
+   * Legacy three-value form of `state`; `NOT_SUBMITTED` appears here as
+   * `rejected` (definitely not sent). Accepted does not mean delivered.
+   */
   submissionStatus?: SmsSubmissionStatus;
-  /** Normalized failure category used by the fallback safety policy. */
+  /** Normalized failure category. */
   failureKind?: SmsFailureKind;
   /** Sanitized attempt history, populated when fallback is enabled. */
   attempts?: ISmsProviderAttempt[];
@@ -85,9 +109,13 @@ export interface ISmsResponse {
  */
 export interface ISmsDriver {
   /**
-   * Send a template-based SMS message (OTP, verification codes, etc.)
+   * Send a template-based SMS message (OTP, verification codes, etc.).
+   * Exactly one request is made: a driver never retries a send.
    */
-  verify(message: ISmsMessage): Promise<ISmsResponse>;
+  verify(
+    message: ISmsMessage,
+    options?: ISmsCallOptions,
+  ): Promise<ISmsResponse>;
 
   /** Static description of what this driver supports. */
   readonly capabilities?: ISmsDriverCapabilities;
@@ -97,8 +125,26 @@ export interface ISmsDriver {
    * for provider or transport failures; a driver without status support
    * returns `{ supported: false, status: "UNKNOWN" }`.
    */
-  getStatus?(messageId: string): Promise<ISmsStatusResult>;
+  getStatus?(
+    messageId: string,
+    options?: ISmsCallOptions,
+  ): Promise<ISmsStatusResult>;
 
   /** Batch form of `getStatus`; results are in the order of `messageIds`. */
-  getStatuses?(messageIds: readonly string[]): Promise<ISmsStatusResult[]>;
+  getStatuses?(
+    messageIds: readonly string[],
+    options?: ISmsCallOptions,
+  ): Promise<ISmsStatusResult[]>;
+
+  /** Remaining account credit, where the provider exposes it. */
+  getCredit?(options?: ISmsCallOptions): Promise<ISmsCreditResult>;
+
+  /**
+   * Ask the provider about a send by the caller's own reference, where the
+   * send operation has a reliable one (see `capabilities.clientReference`).
+   */
+  inquireByClientReference?(
+    clientReference: string,
+    options?: ISmsCallOptions,
+  ): Promise<ISmsInquiryResult>;
 }

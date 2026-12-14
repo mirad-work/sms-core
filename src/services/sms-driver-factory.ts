@@ -88,6 +88,7 @@ export class SmsDriverFactory {
    */
   private instantiateDriver(driverType: DriverType): ISmsDriver {
     this.validateDriverConfig(driverType);
+    const options = { logger: this.config.logger, debug: this.config.debug };
 
     switch (driverType) {
       case DriverType.KAVENEGAR: {
@@ -96,12 +97,17 @@ export class SmsDriverFactory {
         return new KavenegarDriver(
           this.config.drivers.kavenegar!,
           this.httpClient,
+          options,
         );
       }
 
       case DriverType.SMSIR: {
         const { SmsIrDriver } = require("../drivers/smsir-driver");
-        return new SmsIrDriver(this.config.drivers.smsir!, this.httpClient);
+        return new SmsIrDriver(
+          this.config.drivers.smsir!,
+          this.httpClient,
+          options,
+        );
       }
 
       case DriverType.MELIPAYAMAK: {
@@ -109,17 +115,26 @@ export class SmsDriverFactory {
         return new MelipayamakDriver(
           this.config.drivers.melipayamak!,
           this.httpClient,
+          options,
         );
       }
 
       case DriverType.IPPANEL: {
         const { IppanelDriver } = require("../drivers/ippanel-driver");
-        return new IppanelDriver(this.config.drivers.ippanel!, this.httpClient);
+        return new IppanelDriver(
+          this.config.drivers.ippanel!,
+          this.httpClient,
+          options,
+        );
       }
 
       case DriverType.MOCK: {
         const { MockDriver } = require("../drivers/mock-driver");
-        return new MockDriver(this.config.drivers.mock || {}, this.httpClient);
+        return new MockDriver(
+          this.config.drivers.mock || {},
+          this.httpClient,
+          options,
+        );
       }
 
       default:

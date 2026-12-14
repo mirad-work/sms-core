@@ -95,8 +95,8 @@ describe("Kavenegar token slots", () => {
 
     expect(http.get).not.toHaveBeenCalled();
     expect(result).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      fault: "PATTERN",
       errorCode,
     });
   });
@@ -107,7 +107,7 @@ describe("Kavenegar token slots", () => {
       token10: "1 2 3 4 5 6",
       token20: "1 2 3 4 5 6 7 8 9",
     });
-    expect(result.certainty).toBe("ACCEPTED");
+    expect(result.state).toBe("ACCEPTED");
   });
 });
 
@@ -127,7 +127,7 @@ describe("named-parameter drivers", () => {
   it("sends SMS.ir named parameters and stringifies the message id", async () => {
     const { result, http } = await smsir({ NAME: "Sara", AMOUNT: 1500 });
 
-    expect(result).toMatchObject({ certainty: "ACCEPTED", messageId: "991" });
+    expect(result).toMatchObject({ state: "ACCEPTED", messageId: "991" });
     expect(http.post.mock.calls[0][1]).toMatchObject({
       parameters: [
         { name: "NAME", value: "Sara" },
@@ -148,8 +148,8 @@ describe("named-parameter drivers", () => {
     const bad = await smsir(["a", undefined, "c"]);
     expect(bad.http.post).not.toHaveBeenCalled();
     expect(bad.result).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      fault: "PATTERN",
       errorCode: "MISSING_TOKEN_VALUE",
     });
   });
@@ -162,7 +162,7 @@ describe("named-parameter drivers", () => {
   ])("rejects SMS.ir parameters %j", async (tokens, errorCode) => {
     const { result, http } = await smsir(tokens);
     expect(http.post).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ certainty: "REJECTED", errorCode });
+    expect(result).toMatchObject({ state: "NOT_SUBMITTED", errorCode });
   });
 
   it("applies the same rules to IPPanel", async () => {
@@ -190,14 +190,14 @@ describe("named-parameter drivers", () => {
       tokens: { name: null },
     });
 
-    expect(ok).toMatchObject({ certainty: "ACCEPTED", messageId: "5" });
+    expect(ok).toMatchObject({ state: "ACCEPTED", messageId: "5" });
     expect(http.post.mock.calls[0][1]).toMatchObject({
       variable: { name: "a", var2: "b" },
     });
     expect(http.post).toHaveBeenCalledTimes(1);
     expect(bad).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      fault: "PATTERN",
       errorCode: "MISSING_TOKEN_VALUE",
     });
   });
@@ -206,34 +206,34 @@ describe("named-parameter drivers", () => {
     const mock = new MockDriver({}, client());
     await expect(
       mock.verify({ to: FAKE_PHONE, template: "t", tokens: { code: "" } }),
-    ).resolves.toMatchObject({ certainty: "REJECTED", rejection: "PATTERN" });
+    ).resolves.toMatchObject({ state: "NOT_SUBMITTED", fault: "PATTERN" });
   });
 });
 
 describe("local message validation", () => {
-  it("returns a definite rejection instead of throwing from a driver", async () => {
+  it("returns a definite fault instead of throwing from a driver", async () => {
     const mock = new MockDriver({}, client());
 
     await expect(
       mock.verify({ to: "not-a-number", template: "t", tokens: ["1"] }),
     ).resolves.toMatchObject({
-      certainty: "REJECTED",
-      rejection: "RECIPIENT",
+      state: "NOT_SUBMITTED",
+      fault: "RECIPIENT",
       errorCode: "INVALID_RECIPIENT",
       failureKind: "validation",
     });
     await expect(
       mock.verify({ to: FAKE_PHONE, content: "hi" }),
     ).resolves.toMatchObject({
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      fault: "PATTERN",
       errorCode: "MISSING_TEMPLATE",
     });
     await expect(
       mock.verify({ to: "", template: "t", tokens: ["1"] }),
-    ).resolves.toMatchObject({ rejection: "RECIPIENT" });
+    ).resolves.toMatchObject({ fault: "RECIPIENT" });
     await expect(mock.verify(undefined as never)).resolves.toMatchObject({
-      certainty: "REJECTED",
+      state: "NOT_SUBMITTED",
     });
   });
 });
@@ -257,8 +257,10 @@ describe("capabilities", () => {
       status: true,
       batchStatus: false,
       statusMappingVerified: false,
-      clientReference: false,
-      creditBalance: false,
+      statusRetentionHours: "unknown",
+      clientReference: { patternSend: false, textSend: false },
+      credit: { supported: true, unit: "SMS", verified: false },
+      phoneFormat: "national",
       tokens: { style: "positional", preferredForm: "array", separator: ";" },
     });
     expect(kavenegar).toMatchObject({
@@ -266,6 +268,9 @@ describe("capabilities", () => {
       batchStatus: true,
       maxStatusBatch: 500,
       statusMappingVerified: true,
+      statusRetentionHours: 48,
+      clientReference: { patternSend: false, textSend: false },
+      credit: { supported: true, unit: "IRR" },
       tokens: { style: "slots", maxTokens: 5, maxLength: 100 },
     });
     expect(
@@ -283,6 +288,7 @@ describe("capabilities", () => {
       tokens: { style: "named" },
     });
     expect(ippanel.status).toBe(false);
+    expect(ippanel.credit.supported).toBe(false);
     expect(mock.status).toBe(true);
     expect(Object.isFrozen(kavenegar.tokens.slots)).toBe(true);
   });

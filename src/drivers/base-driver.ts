@@ -12,21 +12,25 @@ import {
 } from "../exceptions/sms-exceptions";
 import { SmsFailureKind } from "../interfaces/sms-fallback.interface";
 import {
+  ISmsCallOptions,
+  ISmsCreditResult,
+  ISmsDebugEvent,
   ISmsDriverCapabilities,
+  ISmsDriverOptions,
+  ISmsInquiryResult,
+  ISmsLogEvent,
   ISmsStatusResult,
-  SmsRejectionCategory,
+  SmsCreditUnit,
+  SmsFault,
 } from "../interfaces/sms-outcome.interface";
 import { DriverType, HttpResponse } from "../types/driver-types";
-import { redactLogData, redactPhones } from "../utils/phone-mask";
+import {
+  maskPhone,
+  redactPhones,
+  redactProviderPayload,
+} from "../utils/phone-mask";
 import { SMS_DRIVER_CAPABILITIES } from "./capabilities";
 import { IProviderStatusEntry } from "./delivery-status-maps";
-
-/** Extra classification attached to a failed submission. */
-export interface ISmsErrorDetails {
-  rejection?: SmsRejectionCategory;
-  providerCode?: string;
-  unverified?: boolean;
-}
 
 /**
  * Base configuration interface for all drivers
@@ -36,6 +40,18 @@ export interface IBaseDriverConfig {
   timeout?: number;
 }
 
+/** Extra classification attached to a failed submission. */
+export interface ISmsErrorDetails {
+  fault?: SmsFault;
+  providerCode?: string;
+  /** The classification comes from a code that is not verified live. */
+  unverified?: boolean;
+  /** The request provably never left: report `NOT_SUBMITTED`. */
+  notSubmitted?: boolean;
+  /** Overrides the computed `fallbackEligible`. */
+  fallbackEligible?: boolean;
+}
+
 /**
  * Abstract base class for all SMS drivers
  * Provides common functionality and enforces interface implementation
@@ -43,15 +59,24 @@ export interface IBaseDriverConfig {
 export abstract class BaseSmsDriver implements ISmsDriver {
   protected readonly httpClient: IHttpClient;
   protected readonly config: IBaseDriverConfig;
+  protected readonly options: ISmsDriverOptions;
 
-  constructor(config: IBaseDriverConfig, httpClient: IHttpClient) {
+  constructor(
+    config: IBaseDriverConfig,
+    httpClient: IHttpClient,
+    options: ISmsDriverOptions = {},
+  ) {
     this.validateConfig(config);
     this.config = config;
     this.httpClient = httpClient;
+    this.options = options;
   }
 
   // Abstract methods that must be implemented by concrete drivers
-  abstract verify(_message: ISmsMessage): Promise<ISmsResponse>;
+  abstract verify(
+    _message: ISmsMessage,
+    _options?: ISmsCallOptions,
+  ): Promise<ISmsResponse>;
 
   /**
    * Driver type used to look up capability flags. Built-in drivers override
@@ -72,8 +97,10 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       status: false,
       batchStatus: false,
       statusMappingVerified: false,
-      clientReference: false,
-      creditBalance: false,
+      statusRetentionHours: "unknown",
+      clientReference: { patternSend: false, textSend: false },
+      credit: { supported: false, verified: false },
+      phoneFormat: "as-given",
       tokens: {
         style: "named",
         preferredForm: "object",
@@ -87,7 +114,10 @@ export abstract class BaseSmsDriver implements ISmsDriver {
    * Look up the delivery status of an accepted message. Drivers without status
    * support report it through the result instead of throwing.
    */
-  async getStatus(messageId: string): Promise<ISmsStatusResult> {
+  async getStatus(
+    messageId: string,
+    _options?: ISmsCallOptions,
+  ): Promise<ISmsStatusResult> {
     return this.createUnsupportedStatus(messageId);
   }
 
@@ -97,12 +127,43 @@ export abstract class BaseSmsDriver implements ISmsDriver {
    */
   async getStatuses(
     messageIds: readonly string[],
+    options?: ISmsCallOptions,
   ): Promise<ISmsStatusResult[]> {
     const results: ISmsStatusResult[] = [];
     for (const messageId of messageIds) {
-      results.push(await this.getStatus(messageId));
+      results.push(await this.getStatus(messageId, options));
     }
     return results;
+  }
+
+  /**
+   * Remaining account credit. Drivers without a credit lookup report it
+   * through the result instead of throwing.
+   */
+  async getCredit(_options?: ISmsCallOptions): Promise<ISmsCreditResult> {
+    return {
+      supported: false,
+      observedAt: new Date().toISOString(),
+      error: "This driver does not support credit lookups",
+      errorCode: "CREDIT_NOT_SUPPORTED",
+    };
+  }
+
+  /**
+   * Ask the provider about a send by the caller's own reference. No built-in
+   * operation has a reliable client reference (see
+   * `capabilities.clientReference`), so this reports `supported: false`.
+   */
+  async inquireByClientReference(
+    clientReference: string,
+    _options?: ISmsCallOptions,
+  ): Promise<ISmsInquiryResult> {
+    return {
+      supported: false,
+      clientReference: String(clientReference),
+      error: "This driver has no client reference for its send operation",
+      errorCode: "CLIENT_REFERENCE_NOT_SUPPORTED",
+    };
   }
 
   protected createUnsupportedStatus(messageId: string): ISmsStatusResult {
@@ -120,8 +181,6 @@ export abstract class BaseSmsDriver implements ISmsDriver {
     messageId: string,
     providerCode: unknown,
     table: Readonly<Record<string, IProviderStatusEntry>>,
-    data?: unknown,
-    providerStatusText?: string,
   ): ISmsStatusResult {
     const code =
       providerCode === undefined || providerCode === null
@@ -132,31 +191,95 @@ export abstract class BaseSmsDriver implements ISmsDriver {
         ? table[code]
         : undefined;
 
-    return {
+    const result: ISmsStatusResult = {
       messageId: String(messageId),
       status: known ? known.status : "UNKNOWN",
       supported: true,
       providerCode: code,
-      providerStatusText: providerStatusText || known?.meaning,
       // An unlisted code is by definition an unverified mapping.
       unverified: known ? known.unverified : true,
-      data,
+      observedAt: new Date().toISOString(),
     };
+    this.emit({
+      level: "debug",
+      event: "status.result",
+      messageId: result.messageId,
+      status: result.status,
+      providerCode: code,
+    });
+    return result;
   }
 
   /** Status result for a lookup that itself failed. The status stays UNKNOWN. */
   protected createStatusError(
     messageId: string,
     error: unknown,
-    data?: unknown,
   ): ISmsStatusResult {
-    let message = "Status lookup failed";
-    let errorCode = "STATUS_LOOKUP_FAILED";
+    const failure = this.describeLookupError(error, "STATUS_LOOKUP_FAILED");
+    this.emit({
+      level: "warn",
+      event: "status.failed",
+      messageId: String(messageId),
+      code: failure.errorCode,
+    });
+    return {
+      messageId: String(messageId),
+      status: "UNKNOWN",
+      supported: true,
+      observedAt: new Date().toISOString(),
+      ...failure,
+    };
+  }
+
+  protected createCreditResult(
+    value: unknown,
+    unit: SmsCreditUnit,
+  ): ISmsCreditResult {
+    const amount =
+      typeof value === "number"
+        ? value
+        : typeof value === "string" && value.trim() !== ""
+          ? Number(value)
+          : NaN;
+    if (!Number.isFinite(amount)) {
+      return this.createCreditError("Provider did not return a credit value");
+    }
+
+    const verified = this.capabilities.credit.verified;
+    this.emit({ level: "debug", event: "credit.result" });
+    return {
+      supported: true,
+      value: amount,
+      unit,
+      observedAt: new Date().toISOString(),
+      ...(verified ? {} : { unverified: true }),
+    };
+  }
+
+  protected createCreditError(error: unknown): ISmsCreditResult {
+    const failure = this.describeLookupError(error, "CREDIT_LOOKUP_FAILED");
+    this.emit({
+      level: "warn",
+      event: "credit.failed",
+      code: failure.errorCode,
+    });
+    return {
+      supported: true,
+      observedAt: new Date().toISOString(),
+      ...failure,
+    };
+  }
+
+  private describeLookupError(
+    error: unknown,
+    fallbackCode: string,
+  ): { error: string; errorCode: string } {
+    let message = "Provider lookup failed";
+    let errorCode = fallbackCode;
 
     if (error instanceof HttpException) {
       message = error.message;
       errorCode = `HTTP_${error._status || "ERROR"}`;
-      data = data ?? error._originalError;
     } else if (error instanceof SmsTransportException) {
       message = error.message;
       errorCode = error._code || errorCode;
@@ -167,14 +290,7 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       message = error;
     }
 
-    return {
-      messageId: String(messageId),
-      status: "UNKNOWN",
-      supported: true,
-      error: redactPhones(message),
-      errorCode,
-      data,
-    };
+    return { error: redactPhones(message), errorCode };
   }
 
   /** Reject ids that cannot be a provider message id before calling out. */
@@ -357,24 +473,31 @@ export abstract class BaseSmsDriver implements ISmsDriver {
   }
 
   /**
-   * Create a standardized success response
+   * Create a standardized success response. The raw provider body is not put
+   * on the result; it only reaches the opt-in debug hook, redacted.
    */
   protected createSuccessResponse(
     data: unknown,
     messageId?: string,
   ): ISmsResponse {
+    this.debugPayload("submit", data);
     return {
       success: true,
       messageId,
-      data,
       submissionStatus: "accepted",
-      certainty: "ACCEPTED",
+      state: "ACCEPTED",
     };
   }
 
   /**
-   * Create a standardized error response. `submissionStatus: "rejected"` means
-   * the message was definitely not sent; `"unknown"` means it may have been.
+   * Create a standardized error response.
+   *
+   * - `submissionStatus: "rejected"` → `REJECTED` (the provider refused), or
+   *   `NOT_SUBMITTED` with `details.notSubmitted` (the request never left);
+   * - `"unknown"` → `UNKNOWN` (the message may have been sent).
+   *
+   * `fallbackEligible` is true only for a definite failure that is not the
+   * recipient's fault and does not rest on an unverified provider code.
    */
   protected createErrorResponse(
     error: string,
@@ -384,21 +507,36 @@ export abstract class BaseSmsDriver implements ISmsDriver {
     submissionStatus: "rejected" | "unknown" = "rejected",
     details: ISmsErrorDetails = {},
   ): ISmsResponse {
+    this.debugPayload("submit", data);
+
+    const definite = submissionStatus === "rejected";
     const response: ISmsResponse = {
       success: false,
       // Provider messages can echo the recipient; never pass a full number on.
       error: redactPhones(error),
       errorCode,
-      data,
       failureKind,
       submissionStatus,
-      certainty: submissionStatus === "rejected" ? "REJECTED" : "UNKNOWN",
+      state: !definite
+        ? "UNKNOWN"
+        : details.notSubmitted
+          ? "NOT_SUBMITTED"
+          : "REJECTED",
+      fallbackEligible: false,
     };
 
-    if (submissionStatus === "rejected") {
-      response.rejection =
-        details.rejection ||
-        (failureKind === "recipient" ? "RECIPIENT" : "OTHER");
+    if (definite) {
+      const fault =
+        details.fault ||
+        (failureKind === "recipient"
+          ? "RECIPIENT"
+          : details.notSubmitted
+            ? undefined
+            : "PROVIDER");
+      if (fault) response.fault = fault;
+      response.fallbackEligible =
+        details.fallbackEligible ??
+        (fault !== "RECIPIENT" && !details.unverified);
     }
     if (details.providerCode !== undefined) {
       response.providerCode = details.providerCode;
@@ -414,13 +552,37 @@ export abstract class BaseSmsDriver implements ISmsDriver {
    * The provider answered, but not in a shape this driver understands. The
    * message may have been sent, so the outcome is UNKNOWN.
    */
-  protected createUnparseableResponse(data: unknown): ISmsResponse {
+  protected createUnparseableResponse(
+    data: unknown,
+    providerCode?: string,
+  ): ISmsResponse {
     return this.createErrorResponse(
       "Provider response could not be interpreted",
       "UNPARSEABLE_RESPONSE",
       data,
       "unparseable",
       "unknown",
+      { providerCode },
+    );
+  }
+
+  /**
+   * The provider returned a code this driver has no classification for. It is
+   * probably a refusal, but that is not certain: the outcome is UNKNOWN.
+   */
+  protected createUnclassifiedResponse(
+    error: string,
+    errorCode: string,
+    data: unknown,
+    providerCode: string,
+  ): ISmsResponse {
+    return this.createErrorResponse(
+      error,
+      errorCode,
+      data,
+      "provider_rejection",
+      "unknown",
+      { providerCode },
     );
   }
 
@@ -431,6 +593,12 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       // A 4xx is the provider refusing the request. A 5xx (or 408) can come
       // from a gateway after the request was forwarded, so it is not definite.
       const definite = status >= 400 && status < 500 && status !== 408;
+      const fault: SmsFault =
+        status === 401 || status === 403
+          ? "ACCOUNT"
+          : status === 402
+            ? "CREDIT"
+            : "PROVIDER";
       return this.createErrorResponse(
         error.message,
         `HTTP_${error._status || "ERROR"}`,
@@ -438,24 +606,27 @@ export abstract class BaseSmsDriver implements ISmsDriver {
         "http",
         definite ? "rejected" : "unknown",
         {
-          rejection:
-            status === 401 || status === 403
-              ? "ACCOUNT"
-              : status === 402
-                ? "CREDIT"
-                : "OTHER",
+          fault,
           providerCode: status ? String(status) : undefined,
+          // Only statuses with one clear meaning are safe to fall back on.
+          fallbackEligible: [401, 402, 403, 429].includes(status),
         },
       );
     }
 
     if (error instanceof SmsTransportException) {
+      const neverLeft = !error.requestSent;
       return this.createErrorResponse(
         error.message,
         error._code,
         undefined,
         error.kind,
-        error.requestSent ? "unknown" : "rejected",
+        neverLeft ? "rejected" : "unknown",
+        {
+          notSubmitted: neverLeft,
+          // A cancelled call must not be continued on another provider.
+          fallbackEligible: neverLeft && error.kind !== "aborted",
+        },
       );
     }
 
@@ -466,7 +637,7 @@ export abstract class BaseSmsDriver implements ISmsDriver {
         undefined,
         "validation",
         "rejected",
-        { rejection: error.rejection },
+        { fault: error.fault, notSubmitted: true },
       );
     }
 
@@ -477,6 +648,44 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       "unexpected",
       "unknown",
     );
+  }
+
+  /** Log the start of a submission: ids and a masked destination only. */
+  protected logSubmit(message: ISmsMessage): void {
+    this.emit({
+      level: "info",
+      event: "submit.start",
+      requestId: message.requestId,
+      to: maskPhone(message.to),
+      template: message.template,
+    });
+  }
+
+  /** Log the outcome of a submission and hand the response back. */
+  protected logOutcome(
+    message: ISmsMessage | undefined,
+    response: ISmsResponse,
+    startedAt: number,
+  ): ISmsResponse {
+    this.emit({
+      level:
+        response.state === "ACCEPTED"
+          ? "info"
+          : response.state === "UNKNOWN"
+            ? "error"
+            : "warn",
+      event: "submit.result",
+      requestId: message?.requestId,
+      messageId: response.messageId,
+      to: message?.to ? maskPhone(message.to) : undefined,
+      template: message?.template,
+      state: response.state,
+      fault: response.fault,
+      code: response.errorCode,
+      providerCode: response.providerCode,
+      durationMs: Date.now() - startedAt,
+    });
+    return response;
   }
 
   /**
@@ -506,22 +715,66 @@ export abstract class BaseSmsDriver implements ISmsDriver {
   }
 
   /**
-   * Log request/response for debugging (can be overridden). Phone numbers are
-   * masked before anything is written.
+   * Send a safe log event to the injected logger, or to the console when none
+   * was given. Events carry ids, normalised codes and a masked destination;
+   * never a phone number, a credential, pattern arguments or a message body.
+   */
+  protected emit(event: Omit<ISmsLogEvent, "driver">): void {
+    const logger = this.options.logger;
+    if (logger === false) return;
+
+    const full: ISmsLogEvent = { driver: this.driverType, ...event };
+    (Object.keys(full) as Array<keyof ISmsLogEvent>).forEach((key) => {
+      if (full[key] === undefined) delete full[key];
+    });
+
+    try {
+      if (logger) {
+        logger(full);
+        return;
+      }
+
+      const { level, event: name, ...fields } = full;
+      // eslint-disable-next-line no-console
+      console[level](
+        `[${new Date().toISOString()}] [SMS-Driver] ${name}`,
+        JSON.stringify(fields),
+      );
+    } catch {
+      // Logging must never change the outcome of a send.
+    }
+  }
+
+  /**
+   * Hand a redacted copy of a provider body to the opt-in debug hook.
+   */
+  protected debugPayload(
+    operation: ISmsDebugEvent["operation"],
+    payload: unknown,
+  ): void {
+    const hook = this.options.debug;
+    if (!hook || payload === undefined) return;
+
+    try {
+      hook({
+        driver: this.driverType,
+        operation,
+        payload: redactProviderPayload(payload),
+      });
+    } catch {
+      // A debug hook must never change the outcome of a send.
+    }
+  }
+
+  /**
+   * @deprecated Use `emit()` with a structured event. Kept for custom drivers:
+   * the message is redacted and `data` is no longer logged.
    */
   protected log(
     level: "info" | "error" | "warn" | "debug",
     message: string,
-    data?: unknown,
+    _data?: unknown,
   ): void {
-    // Simple console logging - can be replaced with proper logging library
-    const timestamp = new Date().toISOString();
-    const logData = data ? JSON.stringify(redactLogData(data), null, 2) : "";
-
-    // eslint-disable-next-line no-console
-    console[level](
-      `[${timestamp}] [SMS-Driver] ${redactPhones(message)}`,
-      logData,
-    );
+    this.emit({ level, event: redactPhones(message) });
   }
 }

@@ -55,7 +55,7 @@ describe("Melipayamak pattern arguments", () => {
   it("sends an ordered array as exact positional arguments", async () => {
     const { result, form } = await send(["Sara", 1500, "HS-1001"]);
 
-    expect(result.certainty).toBe("ACCEPTED");
+    expect(result.state).toBe("ACCEPTED");
     expect(form!.get("text")).toBe("Sara;1500;HS-1001");
     expect(form!.get("bodyId")).toBe("496378");
   });
@@ -83,8 +83,9 @@ describe("Melipayamak pattern arguments", () => {
     expect(http.request).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: false,
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      submissionStatus: "rejected",
+      fault: "PATTERN",
       failureKind: "validation",
       errorCode,
     });
@@ -100,8 +101,8 @@ describe("Melipayamak pattern arguments", () => {
 
     expect(http.request).not.toHaveBeenCalled();
     expect(result).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      fault: "PATTERN",
       errorCode: "MISSING_TOKEN_VALUE",
     });
   });
@@ -116,8 +117,8 @@ describe("Melipayamak pattern arguments", () => {
 
     expect(http.request).not.toHaveBeenCalled();
     expect(result).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "PATTERN",
+      state: "NOT_SUBMITTED",
+      fault: "PATTERN",
       errorCode: "AMBIGUOUS_TOKENS",
     });
   });
@@ -129,7 +130,7 @@ describe("Melipayamak success test", () => {
 
     expect(result).toMatchObject({
       success: true,
-      certainty: "ACCEPTED",
+      state: "ACCEPTED",
       submissionStatus: "accepted",
       messageId: REC_ID,
     });
@@ -141,7 +142,7 @@ describe("Melipayamak success test", () => {
       RetStatus: 0,
       StrRetStatus: "",
     });
-    expect(result.certainty).toBe("ACCEPTED");
+    expect(result.state).toBe("ACCEPTED");
   });
 
   it("does not report a precision-losing numeric recId as a usable id", async () => {
@@ -150,7 +151,7 @@ describe("Melipayamak success test", () => {
       RetStatus: 1,
       StrRetStatus: "Ok",
     });
-    expect(result.certainty).toBe("ACCEPTED");
+    expect(result.state).toBe("ACCEPTED");
     expect(result.messageId).toBeUndefined();
   });
 
@@ -169,12 +170,12 @@ describe("Melipayamak success test", () => {
 
     expect(result).toMatchObject({
       success: false,
-      certainty: "UNKNOWN",
+      state: "UNKNOWN",
       submissionStatus: "unknown",
       failureKind: "unparseable",
       errorCode: "UNPARSEABLE_RESPONSE",
     });
-    expect(result.rejection).toBeUndefined();
+    expect(result.fault).toBeUndefined();
   });
 
   it("does not let RetStatus Ok override a listed error code", async () => {
@@ -185,8 +186,8 @@ describe("Melipayamak success test", () => {
     });
     expect(result).toMatchObject({
       success: false,
-      certainty: "REJECTED",
-      rejection: "RECIPIENT",
+      state: "REJECTED",
+      fault: "RECIPIENT",
     });
   });
 });
@@ -205,7 +206,7 @@ describe("Melipayamak error table", () => {
     ["0", "ACCOUNT"],
     ["110", "ACCOUNT"],
     ["-110", "ACCOUNT"],
-    ["11", "OTHER"],
+    ["11", "PROVIDER"],
   ])("classifies code %s as %s", async (code, category) => {
     const { result } = await send(["1"], {
       Value: code,
@@ -215,9 +216,9 @@ describe("Melipayamak error table", () => {
 
     expect(result).toMatchObject({
       success: false,
-      certainty: "REJECTED",
+      state: "REJECTED",
       submissionStatus: "rejected",
-      rejection: category,
+      fault: category,
       providerCode: code,
       errorCode: `MELIPAYAMAK_${code}`,
       failureKind:
@@ -240,9 +241,13 @@ describe("Melipayamak error table", () => {
     entries.forEach(([key, value]) => {
       expect(value.code).toBe(key);
       expect(value.message).not.toBe("");
-      expect(["RECIPIENT", "PATTERN", "CREDIT", "ACCOUNT", "OTHER"]).toContain(
-        value.category,
-      );
+      expect([
+        "RECIPIENT",
+        "PATTERN",
+        "CREDIT",
+        "ACCOUNT",
+        "PROVIDER",
+      ]).toContain(value.category);
       expect(value.unverified).toBe(key !== "0");
     });
   });

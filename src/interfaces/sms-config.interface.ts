@@ -1,6 +1,10 @@
 import { DriverType } from "../types/driver-types";
 import { ISmsFallbackConfig } from "./sms-fallback.interface";
-import { SmsDeliveryStatus } from "./sms-outcome.interface";
+import {
+  SmsDebugHook,
+  SmsDeliveryStatus,
+  SmsLogger,
+} from "./sms-outcome.interface";
 
 /**
  * Kavenegar provider configuration
@@ -55,6 +59,8 @@ export interface IMockConfig {
   failureMode?: "rejected" | "timeout" | "network" | "unexpected";
   /** Delivery status reported by `getStatus()` for sent messages. Default `DELIVERED`. */
   deliveryStatus?: SmsDeliveryStatus;
+  /** Credit reported by `getCredit()`. Default 1000. */
+  credit?: number;
 }
 
 /**
@@ -67,6 +73,13 @@ export interface ISmsConfig {
   timeout?: number;
   /** Explicit opt-in multi-provider submission fallback policy. */
   fallback?: ISmsFallbackConfig;
+  /**
+   * Receives safe log events (ids, normalised codes, masked destinations).
+   * Omit for the built-in masked console logger; `false` silences logging.
+   */
+  logger?: SmsLogger | false;
+  /** Opt-in hook receiving redacted provider response bodies. */
+  debug?: SmsDebugHook;
   /** Provider-specific configurations */
   drivers: {
     kavenegar?: IKavenegarConfig;

@@ -13,7 +13,7 @@ import {
   SmsIrDriver,
   SmsService,
   SmsTransportException,
-  resolveCertainty,
+  resolveSubmissionState,
 } from "../src";
 import { captureConsole, client, FAKE_PHONE, response } from "./helpers";
 
@@ -78,16 +78,84 @@ describe("HttpClient transport classification", () => {
     });
   });
 
-  it("treats a timeout as possibly sent", async () => {
-    const error = await fail(
-      Object.assign(new Error("aborted"), { name: "AbortError" }),
+  // A fetch that never answers and rejects like node-fetch when aborted.
+  const hangingFetch = () =>
+    mockedFetch.mockImplementation(
+      (_url: string, init: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          );
+        }),
     );
+
+  it("treats a timeout as possibly sent", async () => {
+    hangingFetch();
+
+    const error = await new HttpClient(20)
+      .post("https://example.test/send", {})
+      .catch((caught: unknown) => caught);
 
     expect(error).toMatchObject({
       kind: "timeout",
       requestSent: true,
       _code: "HTTP_TIMEOUT",
     });
+  });
+
+  it("honours a per-request timeout", async () => {
+    hangingFetch();
+    const startedAt = Date.now();
+
+    const error = await new HttpClient(60_000)
+      .get("https://example.test/send", { timeout: 20 })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toMatchObject({ kind: "timeout" });
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it("never makes the request when the signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const error = await new HttpClient(1000)
+      .post("https://example.test/send", {}, { signal: controller.signal })
+      .catch((caught: unknown) => caught);
+
+    expect(mockedFetch).not.toHaveBeenCalled();
+    expect(error).toMatchObject({
+      kind: "aborted",
+      requestSent: false,
+      _code: "ABORTED_BEFORE_SEND",
+    });
+  });
+
+  it("treats an abort while in flight as possibly sent", async () => {
+    hangingFetch();
+    const controller = new AbortController();
+
+    const pending = new HttpClient(60_000)
+      .post("https://example.test/send", {}, { signal: controller.signal })
+      .catch((caught: unknown) => caught);
+    await new Promise((resolve) => setImmediate(resolve));
+    controller.abort();
+
+    expect(await pending).toMatchObject({
+      kind: "aborted",
+      requestSent: true,
+      _code: "ABORTED",
+    });
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes exactly one request per call: no implicit retries", async () => {
+    const error = await fail(
+      Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+    );
+
+    expect(error).toBeInstanceOf(SmsTransportException);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
   });
 
   it("returns parsed JSON and text bodies", async () => {
@@ -127,7 +195,7 @@ describe("HttpClient transport classification", () => {
   });
 });
 
-describe("send outcome certainty", () => {
+describe("send outcome state", () => {
   it("reports ACCEPTED with the provider message id", async () => {
     const http = client();
     http.post.mockResolvedValue(
@@ -136,12 +204,12 @@ describe("send outcome certainty", () => {
 
     await expect(smsir(http).verify(message)).resolves.toMatchObject({
       success: true,
-      certainty: "ACCEPTED",
+      state: "ACCEPTED",
       messageId: "42",
     });
   });
 
-  it("reports a connection that never opened as a definite rejection", async () => {
+  it("reports a connection that never opened as NOT_SUBMITTED", async () => {
     const http = client();
     http.post.mockRejectedValue(
       new SmsTransportException(
@@ -154,8 +222,9 @@ describe("send outcome certainty", () => {
 
     await expect(smsir(http).verify(message)).resolves.toMatchObject({
       success: false,
-      certainty: "REJECTED",
-      rejection: "OTHER",
+      state: "NOT_SUBMITTED",
+      submissionStatus: "rejected",
+      fallbackEligible: true,
       failureKind: "network",
       errorCode: "NETWORK_NOT_SENT",
     });
@@ -178,10 +247,10 @@ describe("send outcome certainty", () => {
 
     expect(result).toMatchObject({
       success: false,
-      certainty: "UNKNOWN",
+      state: "UNKNOWN",
       submissionStatus: "unknown",
     });
-    expect(result.rejection).toBeUndefined();
+    expect(result.fault).toBeUndefined();
   });
 
   it.each([
@@ -196,7 +265,7 @@ describe("send outcome certainty", () => {
       http[method].mockResolvedValue(response(body));
 
       await expect(make()(http).verify(message)).resolves.toMatchObject({
-        certainty: "UNKNOWN",
+        state: "UNKNOWN",
         failureKind: "unparseable",
         errorCode: "UNPARSEABLE_RESPONSE",
       });
@@ -232,21 +301,32 @@ describe("send outcome certainty", () => {
     );
 
     await expect(make(garbage).verify(message)).resolves.toMatchObject({
-      certainty: "UNKNOWN",
+      state: "UNKNOWN",
     });
     await expect(make(serverError).verify(message)).resolves.toMatchObject({
-      certainty: "UNKNOWN",
+      state: "UNKNOWN",
       errorCode: "HTTP_500",
     });
     await expect(make(refused).verify(message)).resolves.toMatchObject({
-      certainty: "REJECTED",
-      rejection: "OTHER",
+      state: "REJECTED",
+      fault: "PATTERN",
+      unverified: true,
+      fallbackEligible: false,
       errorCode: "IPPANEL_422",
       error: "code: invalid",
     });
     await expect(make(unauthorized).verify(message)).resolves.toMatchObject({
-      certainty: "REJECTED",
-      rejection: "ACCOUNT",
+      state: "REJECTED",
+      fault: "ACCOUNT",
+    });
+    const unclassified = client();
+    unclassified.post.mockResolvedValue(
+      response({ code: 400, errorMessage: "bad request" }),
+    );
+    await expect(make(unclassified).verify(message)).resolves.toMatchObject({
+      state: "UNKNOWN",
+      errorCode: "IPPANEL_400",
+      providerCode: "400",
     });
   });
 
@@ -255,10 +335,9 @@ describe("send outcome certainty", () => {
     [418, "CREDIT", "provider_rejection"],
     [424, "PATTERN", "provider_rejection"],
     [403, "ACCOUNT", "provider_rejection"],
-    [409, "OTHER", "provider_rejection"],
   ])(
     "classifies Kavenegar status %d as %s",
-    async (status, rejection, failureKind) => {
+    async (status, fault, failureKind) => {
       const inBody = client();
       inBody.get.mockResolvedValue(
         response({ return: { status, message: "m" } }),
@@ -272,8 +351,8 @@ describe("send outcome certainty", () => {
 
       for (const http of [inBody, asHttpError]) {
         await expect(kavenegar(http).verify(message)).resolves.toMatchObject({
-          certainty: "REJECTED",
-          rejection,
+          state: "REJECTED",
+          fault,
           failureKind,
           providerCode: String(status),
           errorCode: `KAVENEGAR_${status}`,
@@ -292,11 +371,11 @@ describe("send outcome certainty", () => {
 
     await expect(kavenegar(asHttpError).verify(message)).resolves.toMatchObject(
       {
-        certainty: "UNKNOWN",
+        state: "UNKNOWN",
       },
     );
     await expect(kavenegar(inBody).verify(message)).resolves.toMatchObject({
-      certainty: "UNKNOWN",
+      state: "UNKNOWN",
     });
   });
 
@@ -305,54 +384,50 @@ describe("send outcome certainty", () => {
     [102, "CREDIT", true],
     [112, "PATTERN", true],
     [10, "ACCOUNT", true],
-    [999, "OTHER", undefined],
-  ])(
-    "classifies SMS.ir status %d as %s",
-    async (status, rejection, unverified) => {
-      const inBody = client();
-      inBody.post.mockResolvedValue(response({ status, message: "m" }));
-      const asHttpError = client();
-      asHttpError.post.mockRejectedValue(
-        new HttpException("HTTP 400", 400, { status, message: "m" }),
-      );
+  ])("classifies SMS.ir status %d as %s", async (status, fault, unverified) => {
+    const inBody = client();
+    inBody.post.mockResolvedValue(response({ status, message: "m" }));
+    const asHttpError = client();
+    asHttpError.post.mockRejectedValue(
+      new HttpException("HTTP 400", 400, { status, message: "m" }),
+    );
 
-      for (const http of [inBody, asHttpError]) {
-        const result = await smsir(http).verify(message);
-        expect(result).toMatchObject({
-          certainty: "REJECTED",
-          rejection,
-          providerCode: String(status),
-        });
-        expect(result.unverified).toBe(unverified);
-      }
-    },
-  );
+    for (const http of [inBody, asHttpError]) {
+      const result = await smsir(http).verify(message);
+      expect(result).toMatchObject({
+        state: "REJECTED",
+        fault,
+        providerCode: String(status),
+      });
+      expect(result.unverified).toBe(unverified);
+    }
+  });
 
   it.each([
     [401, "ACCOUNT"],
     [403, "ACCOUNT"],
     [402, "CREDIT"],
-    [429, "OTHER"],
-  ])("classifies a bare HTTP %d as REJECTED/%s", async (status, rejection) => {
+    [429, "PROVIDER"],
+  ])("classifies a bare HTTP %d as REJECTED/%s", async (status, fault) => {
     const http = client();
     http.post.mockRejectedValue(
       new HttpException(`HTTP ${status}`, status, ""),
     );
 
     await expect(smsir(http).verify(message)).resolves.toMatchObject({
-      certainty: "REJECTED",
-      rejection,
+      state: "REJECTED",
+      fault,
       providerCode: String(status),
     });
   });
 
-  it("derives certainty for responses from custom drivers", () => {
-    expect(resolveCertainty({ success: true })).toBe("ACCEPTED");
+  it("derives state for responses from custom drivers", () => {
+    expect(resolveSubmissionState({ success: true })).toBe("ACCEPTED");
     expect(
-      resolveCertainty({ success: false, submissionStatus: "rejected" }),
+      resolveSubmissionState({ success: false, submissionStatus: "rejected" }),
     ).toBe("REJECTED");
-    expect(resolveCertainty({ success: false })).toBe("UNKNOWN");
-    expect(resolveCertainty({ success: false, certainty: "REJECTED" })).toBe(
+    expect(resolveSubmissionState({ success: false })).toBe("UNKNOWN");
+    expect(resolveSubmissionState({ success: false, state: "REJECTED" })).toBe(
       "REJECTED",
     );
   });
@@ -401,7 +476,7 @@ const run = (
     [DriverType.KAVENEGAR]: stub(first),
     [DriverType.SMSIR]: stub({
       success: true,
-      certainty: "ACCEPTED",
+      state: "ACCEPTED",
       messageId: "second",
     }),
   });
@@ -415,17 +490,17 @@ const run = (
   }));
 };
 
-describe("in-call fallback and certainty", () => {
+describe("in-call fallback and state", () => {
   it.each<[string, ISmsResponse]>([
-    ["certainty UNKNOWN", { success: false, certainty: "UNKNOWN" }],
+    ["state UNKNOWN", { success: false, state: "UNKNOWN" }],
     [
       "a legacy unknown submissionStatus",
       { success: false, submissionStatus: "unknown", failureKind: "timeout" },
     ],
-    ["a response with no certainty at all", { success: false, error: "?" }],
+    ["a response with no state at all", { success: false, error: "?" }],
     [
       "an UNKNOWN that also claims a rejected submissionStatus",
-      { success: false, certainty: "UNKNOWN", submissionStatus: "rejected" },
+      { success: false, state: "UNKNOWN", submissionStatus: "rejected" },
     ],
   ])("never falls back after %s", async (_name, first) => {
     const { result, calls } = await run(first);
@@ -433,7 +508,7 @@ describe("in-call fallback and certainty", () => {
     expect(calls).toEqual([DriverType.KAVENEGAR]);
     expect(result).toMatchObject({
       success: false,
-      certainty: "UNKNOWN",
+      state: "UNKNOWN",
       submissionStatus: "unknown",
       errorCode: "SUBMISSION_OUTCOME_UNKNOWN",
       driver: DriverType.KAVENEGAR,
@@ -441,50 +516,50 @@ describe("in-call fallback and certainty", () => {
     expect(result.attempts).toHaveLength(1);
   });
 
-  it("never falls back after a RECIPIENT rejection", async () => {
+  it("never falls back after a RECIPIENT fault", async () => {
     const { result, calls } = await run({
       success: false,
-      certainty: "REJECTED",
-      rejection: "RECIPIENT",
+      state: "REJECTED",
+      fault: "RECIPIENT",
       errorCode: "X_35",
     });
 
     expect(calls).toEqual([DriverType.KAVENEGAR]);
     expect(result).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "RECIPIENT",
+      state: "REJECTED",
+      fault: "RECIPIENT",
       errorCode: "X_35",
     });
   });
 
-  it.each(["PATTERN", "CREDIT", "ACCOUNT", "OTHER"] as const)(
-    "falls back after a definite %s rejection",
-    async (rejection) => {
+  it.each(["PATTERN", "CREDIT", "ACCOUNT", "PROVIDER"] as const)(
+    "falls back after a definite %s fault",
+    async (fault) => {
       const { result, calls } = await run({
         success: false,
-        certainty: "REJECTED",
-        rejection,
+        state: "REJECTED",
+        fault,
       });
 
       expect(calls).toEqual([DriverType.KAVENEGAR, DriverType.SMSIR]);
       expect(result).toMatchObject({
         success: true,
-        certainty: "ACCEPTED",
+        state: "ACCEPTED",
         messageId: "second",
       });
       expect(result.attempts![0]).toMatchObject({
         outcome: "rejected",
-        rejection,
+        fault,
       });
     },
   );
 
-  it("reports the last rejection when every driver rejects", async () => {
+  it("reports the last fault when every driver rejects", async () => {
     const factory = new StubFactory({
       [DriverType.KAVENEGAR]: stub({
         success: false,
-        certainty: "REJECTED",
-        rejection: "CREDIT",
+        state: "REJECTED",
+        fault: "CREDIT",
         providerCode: "418",
       }),
     });
@@ -495,8 +570,8 @@ describe("in-call fallback and certainty", () => {
 
     expect(result).toMatchObject({
       success: false,
-      certainty: "REJECTED",
-      rejection: "CREDIT",
+      state: "REJECTED",
+      fault: "CREDIT",
       providerCode: "418",
       errorCode: "ALL_DRIVERS_FAILED",
     });
@@ -505,8 +580,8 @@ describe("in-call fallback and certainty", () => {
   it("can be disabled entirely, even for a message that asks for it", async () => {
     const rejected: ISmsResponse = {
       success: false,
-      certainty: "REJECTED",
-      rejection: "OTHER",
+      state: "REJECTED",
+      fault: "PROVIDER",
       errorCode: "X",
     };
 
@@ -525,8 +600,8 @@ describe("in-call fallback and certainty", () => {
       expect(calls).toEqual([DriverType.KAVENEGAR]);
       expect(result).toMatchObject({
         success: false,
-        certainty: "REJECTED",
-        rejection: "OTHER",
+        state: "REJECTED",
+        fault: "PROVIDER",
         errorCode: "X",
         driver: DriverType.KAVENEGAR,
       });
@@ -534,7 +609,7 @@ describe("in-call fallback and certainty", () => {
     }
   });
 
-  it("fills in certainty on the single-driver path", async () => {
+  it("fills in state on the single-driver path", async () => {
     const { result } = await run(
       {
         success: false,
@@ -545,8 +620,8 @@ describe("in-call fallback and certainty", () => {
     );
 
     expect(result).toMatchObject({
-      certainty: "REJECTED",
-      rejection: "RECIPIENT",
+      state: "REJECTED",
+      fault: "RECIPIENT",
     });
   });
 });

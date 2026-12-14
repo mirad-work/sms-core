@@ -21,7 +21,7 @@
  *   MELIPAYAMAK_BLACKLISTED_TO  optional: a number known to be on the telecom blacklist
  *   MELIPAYAMAK_STATUS_DELAY_MS optional: wait before the second status lookup (default 20000)
  *
- *   SMSIR_API_KEY, SMSIR_MESSAGE_ID   optional: a read-only SMS.ir status lookup
+ *   SMSIR_API_KEY, SMSIR_MESSAGE_ID   optional: read-only SMS.ir status and credit lookups
  *   SMSIR_URL                         default https://api.sms.ir/v1/
  *
  * Optional scenarios that carry extra risk are opt-in:
@@ -183,6 +183,19 @@ const melipayamakPlan = () => {
       thenStatus: true,
     },
     {
+      name: "send-valid-e164",
+      expect:
+        "whether BaseServiceNumber also accepts +98... (the driver sends 09...)",
+      send: {
+        to: env.MELIPAYAMAK_TO.replace(
+          /^(?:\+98|0098|98|0)?(9\d{9})$/,
+          "+98$1",
+        ),
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: patternArgs,
+      },
+    },
+    {
       name: "status-bogus-recid",
       expect: "what GetDeliveries2 returns for an unknown recId (docs: 1? -1?)",
       status: "1000000000000000001",
@@ -335,6 +348,21 @@ const runMelipayamak = async (scenarios) => {
     await sleep(1500);
   }
 
+  // Read-only: the credit balance (value and unit are unverified in the driver).
+  const { rawValue: _credit, ...credit } = await call({
+    url: `${base}/GetCredit`,
+    form: { username: env.MELIPAYAMAK_USERNAME, password: secret },
+  });
+  records.push({
+    scenario: "get-credit",
+    expect: "Value = remaining credit (unit to confirm: SMS count or rial)",
+    endpoint: "GetCredit",
+    auth,
+    at: new Date().toISOString(),
+    response: credit,
+  });
+  console.log("melipayamak get-credit: recorded");
+
   return records;
 };
 
@@ -346,7 +374,20 @@ const runSmsIr = async () => {
     headers: { "X-API-KEY": env.SMSIR_API_KEY },
   });
   console.log("smsir status-lookup: recorded");
+  const { rawValue: _credit, ...credit } = await call({
+    url: `${base}/credit`,
+    method: "GET",
+    headers: { "X-API-KEY": env.SMSIR_API_KEY },
+  });
+  console.log("smsir get-credit: recorded");
   return [
+    {
+      scenario: "get-credit",
+      expect: "data = remaining credit (unit to confirm)",
+      endpoint: "credit",
+      at: new Date().toISOString(),
+      response: credit,
+    },
     {
       scenario: "status-lookup",
       expect: "data.deliveryState for a known message (mapping is unverified)",

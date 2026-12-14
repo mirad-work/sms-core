@@ -2,9 +2,14 @@ import { BaseSmsDriver } from "./base-driver";
 import { ISmsMessage, ISmsResponse } from "../interfaces/sms-driver.interface";
 import { IMelipayamakConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
-import { ISmsStatusResult } from "../interfaces/sms-outcome.interface";
+import {
+  ISmsCallOptions,
+  ISmsCreditResult,
+  ISmsDriverOptions,
+  ISmsStatusResult,
+} from "../interfaces/sms-outcome.interface";
 import { DriverType } from "../types/driver-types";
-import { maskPhone } from "../utils/phone-mask";
+import { toIranNationalMobile } from "../utils/phone-format";
 import { MELIPAYAMAK_DELIVERY_STATUSES } from "./delivery-status-maps";
 import {
   isMelipayamakRecId,
@@ -23,22 +28,30 @@ interface MelipayamakApiResponse {
 
 /**
  * Melipayamak SMS driver implementation
- * Uses the REST BaseServiceNumber API for shared-service pattern messages and
- * GetDeliveries2 for delivery status.
+ * Uses the REST BaseServiceNumber API for shared-service pattern messages,
+ * GetDeliveries2 for delivery status and GetCredit for the balance.
  */
 export class MelipayamakDriver extends BaseSmsDriver {
   protected readonly driverType = DriverType.MELIPAYAMAK;
   private readonly melipayamakConfig: IMelipayamakConfig;
 
-  constructor(config: IMelipayamakConfig, httpClient: IHttpClient) {
-    super(config, httpClient);
+  constructor(
+    config: IMelipayamakConfig,
+    httpClient: IHttpClient,
+    options?: ISmsDriverOptions,
+  ) {
+    super(config, httpClient, options);
     this.melipayamakConfig = config;
   }
 
   /**
-   * Send a pattern (shared service line) SMS message
+   * Send a pattern (shared service line) SMS message. One request, no retry.
    */
-  async verify(message: ISmsMessage): Promise<ISmsResponse> {
+  async verify(
+    message: ISmsMessage,
+    options: ISmsCallOptions = {},
+  ): Promise<ISmsResponse> {
+    const startedAt = Date.now();
     try {
       this.validateMessage(message);
       this.requirePattern(message);
@@ -46,34 +59,46 @@ export class MelipayamakDriver extends BaseSmsDriver {
       const payload = {
         ...this.credentials(),
         text: buildMelipayamakArgs(message.tokens).join(";"),
-        to: message.to,
+        to: toIranNationalMobile(message.to),
         bodyId: message.template!,
       };
 
-      this.log("info", "Sending pattern SMS via Melipayamak", {
-        to: maskPhone(message.to),
-        template: message.template,
-      });
-
-      const response = await this.postForm("BaseServiceNumber", payload);
-      return this.processSendResponse(response);
+      this.logSubmit(message);
+      const response = await this.postForm(
+        "BaseServiceNumber",
+        payload,
+        options,
+      );
+      return this.logOutcome(
+        message,
+        this.processSendResponse(response),
+        startedAt,
+      );
     } catch (error) {
-      this.log("error", "Melipayamak submission failed");
-      return this.createExceptionResponse(error);
+      return this.logOutcome(
+        message,
+        this.createExceptionResponse(error),
+        startedAt,
+      );
     }
   }
 
   /**
    * Look up delivery status by recId (REST `GetDeliveries2`, one recId per call).
    */
-  async getStatus(messageId: string): Promise<ISmsStatusResult> {
+  async getStatus(
+    messageId: string,
+    options: ISmsCallOptions = {},
+  ): Promise<ISmsStatusResult> {
     try {
       // recIds exceed Number.MAX_SAFE_INTEGER: they stay strings end to end.
       const recId = this.requireMessageId(messageId, /^\d+$/);
-      const response = await this.postForm("GetDeliveries2", {
-        ...this.credentials(),
-        recId,
-      });
+      const response = await this.postForm(
+        "GetDeliveries2",
+        { ...this.credentials(), recId },
+        options,
+      );
+      this.debugPayload("status", response);
 
       if (
         !response ||
@@ -85,7 +110,6 @@ export class MelipayamakDriver extends BaseSmsDriver {
         return this.createStatusError(
           recId,
           "Melipayamak status lookup was not answered with a status",
-          response,
         );
       }
 
@@ -93,11 +117,32 @@ export class MelipayamakDriver extends BaseSmsDriver {
         recId,
         response.Value,
         MELIPAYAMAK_DELIVERY_STATUSES,
-        response,
       );
     } catch (error) {
-      this.log("error", "Melipayamak status lookup failed");
       return this.createStatusError(String(messageId), error);
+    }
+  }
+
+  /** Remaining credit (REST `GetCredit`), in SMS units. */
+  async getCredit(options: ISmsCallOptions = {}): Promise<ISmsCreditResult> {
+    try {
+      const response = await this.postForm(
+        "GetCredit",
+        this.credentials(),
+        options,
+      );
+      this.debugPayload("credit", response);
+
+      if (
+        !response ||
+        typeof response !== "object" ||
+        response.RetStatus !== 1
+      ) {
+        return this.createCreditError("Melipayamak credit lookup failed");
+      }
+      return this.createCreditResult(response.Value, "SMS");
+    } catch (error) {
+      return this.createCreditError(error);
     }
   }
 
@@ -116,6 +161,7 @@ export class MelipayamakDriver extends BaseSmsDriver {
   private async postForm(
     endpoint: string,
     payload: Record<string, string>,
+    options: ISmsCallOptions,
   ): Promise<MelipayamakApiResponse> {
     const response = await this.handleHttpRequest(() =>
       this.httpClient.request<MelipayamakApiResponse>({
@@ -126,6 +172,8 @@ export class MelipayamakDriver extends BaseSmsDriver {
           ...this.buildHeaders(),
           "Content-Type": "application/x-www-form-urlencoded",
         },
+        signal: options.signal,
+        timeout: options.timeout,
       }),
     );
     return response.data;
@@ -166,20 +214,13 @@ export class MelipayamakDriver extends BaseSmsDriver {
         known.category === "RECIPIENT" ? "recipient" : "provider_rejection",
         "rejected",
         {
-          rejection: known.category,
+          fault: known.category,
           providerCode: value,
           unverified: known.unverified,
         },
       );
     }
 
-    return this.createErrorResponse(
-      "Melipayamak returned neither a recId nor a known error code",
-      "UNPARSEABLE_RESPONSE",
-      response,
-      "unparseable",
-      "unknown",
-      { providerCode: value.slice(0, 32) },
-    );
+    return this.createUnparseableResponse(response, value.slice(0, 32));
   }
 }

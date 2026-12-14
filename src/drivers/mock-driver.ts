@@ -2,9 +2,14 @@ import { BaseSmsDriver } from "./base-driver";
 import { ISmsMessage, ISmsResponse } from "../interfaces/sms-driver.interface";
 import { IMockConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
-import { ISmsStatusResult } from "../interfaces/sms-outcome.interface";
-import { DriverType, SmsStatus } from "../types/driver-types";
-import { maskPhone } from "../utils/phone-mask";
+import {
+  ISmsCallOptions,
+  ISmsCreditResult,
+  ISmsDriverOptions,
+  ISmsStatusResult,
+} from "../interfaces/sms-outcome.interface";
+import { SmsTransportException } from "../exceptions/sms-exceptions";
+import { DriverType } from "../types/driver-types";
 import { buildNamedParameters } from "./pattern-tokens";
 
 /**
@@ -14,42 +19,68 @@ import { buildNamedParameters } from "./pattern-tokens";
 export class MockDriver extends BaseSmsDriver {
   protected readonly driverType = DriverType.MOCK;
   private readonly mockConfig: IMockConfig;
-  private readonly sentMessages: Map<
-    string,
-    {
-      message: ISmsMessage;
-      messageId: string;
-      status: SmsStatus;
-      sentAt: Date;
-    }
-  > = new Map();
+  private readonly sentMessageIds = new Set<string>();
   private messageIdCounter = 1;
 
-  constructor(config: IMockConfig, httpClient: IHttpClient) {
+  constructor(
+    config: IMockConfig,
+    httpClient: IHttpClient,
+    options?: ISmsDriverOptions,
+  ) {
     // Mock driver doesn't need a real URL, so we provide a dummy one
-    const mockBaseConfig = {
-      url: "https://mock-sms-provider.com",
-    };
-    super(mockBaseConfig, httpClient);
+    super({ url: "https://mock-sms-provider.com" }, httpClient, options);
     this.mockConfig = config;
   }
 
   /**
    * Mock verify SMS implementation
    */
-  async verify(message: ISmsMessage): Promise<ISmsResponse> {
+  async verify(
+    message: ISmsMessage,
+    options: ISmsCallOptions = {},
+  ): Promise<ISmsResponse> {
+    const startedAt = Date.now();
+    return this.logOutcome(
+      message,
+      await this.simulate(message, options),
+      startedAt,
+    );
+  }
+
+  private async simulate(
+    message: ISmsMessage,
+    options: ISmsCallOptions,
+  ): Promise<ISmsResponse> {
     try {
       this.validateMessage(message);
       this.requirePattern(message);
       // Same "no missing or empty argument" rule as the real drivers.
       buildNamedParameters(message.tokens, (index) => String(index + 1));
+
+      if (options.signal?.aborted) {
+        throw new SmsTransportException(
+          "Request aborted before it was sent",
+          "aborted",
+          undefined,
+          false,
+        );
+      }
     } catch (error) {
       return this.createExceptionResponse(error);
     }
 
+    this.logSubmit(message);
+
     // Simulate network delay
     if (this.mockConfig.delay) {
       await this.delay(this.mockConfig.delay);
+    }
+
+    if (options.signal?.aborted) {
+      // Cancelled while "in flight": the outcome is not known.
+      return this.createExceptionResponse(
+        new SmsTransportException("Request aborted", "aborted"),
+      );
     }
 
     const failureMode =
@@ -87,36 +118,10 @@ export class MockDriver extends BaseSmsDriver {
     }
 
     const messageId = this.generateMessageId();
-    const status: SmsStatus = "sent";
-
-    // Generate mock content based on template and tokens
-    const mockContent = this.processTemplate(message);
-
-    // Store message for later retrieval
-    this.sentMessages.set(messageId, {
-      message: {
-        ...message,
-        content: mockContent,
-      },
-      messageId,
-      status,
-      sentAt: new Date(),
-    });
-
-    this.log("info", "Mock verification SMS sent successfully", {
-      messageId,
-      to: maskPhone(message.to),
-      template: message.template,
-    });
+    this.sentMessageIds.add(messageId);
 
     return this.createSuccessResponse(
-      {
-        provider: "mock",
-        timestamp: new Date().toISOString(),
-        recipient: maskPhone(message.to),
-        template: message.template,
-        processedContent: mockContent,
-      },
+      { provider: "mock", template: message.template },
       messageId,
     );
   }
@@ -126,17 +131,21 @@ export class MockDriver extends BaseSmsDriver {
    * (`mock-<timestamp>-<n>`), whichever instance issued it. Any other id is
    * UNKNOWN.
    */
-  async getStatus(messageId: string): Promise<ISmsStatusResult> {
+  async getStatus(
+    messageId: string,
+    _options?: ISmsCallOptions,
+  ): Promise<ISmsStatusResult> {
     const id = String(messageId);
+    const observedAt = new Date().toISOString();
     // Callers often send with one short-lived driver and poll with another,
     // so any id in this driver's own format counts as known.
-    if (!this.sentMessages.has(id) && !/^mock-\d+-\d+$/.test(id)) {
+    if (!this.sentMessageIds.has(id) && !/^mock-\d+-\d+$/.test(id)) {
       return {
         messageId: id,
         status: "UNKNOWN",
         supported: true,
         providerCode: "NOT_FOUND",
-        providerStatusText: "Unknown mock message id",
+        observedAt,
       };
     }
 
@@ -146,8 +155,13 @@ export class MockDriver extends BaseSmsDriver {
       status,
       supported: true,
       providerCode: status,
-      providerStatusText: `Mock ${status.toLowerCase()}`,
+      observedAt,
     };
+  }
+
+  /** Report the configured credit (default 1000 SMS). */
+  async getCredit(_options?: ISmsCallOptions): Promise<ISmsCreditResult> {
+    return this.createCreditResult(this.mockConfig.credit ?? 1000, "SMS");
   }
 
   /**
@@ -155,23 +169,6 @@ export class MockDriver extends BaseSmsDriver {
    */
   private generateMessageId(): string {
     return `mock-${Date.now()}-${this.messageIdCounter++}`;
-  }
-
-  /**
-   * Process template with tokens to create mock content
-   */
-  private processTemplate(message: ISmsMessage): string {
-    let content = `[Template: ${message.template}]`;
-
-    if (message.tokens) {
-      if (Array.isArray(message.tokens)) {
-        content += ` Tokens: [${message.tokens.join(", ")}]`;
-      } else {
-        content += ` Tokens: ${JSON.stringify(message.tokens)}`;
-      }
-    }
-
-    return content;
   }
 
   /**

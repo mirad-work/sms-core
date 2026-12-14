@@ -46,15 +46,29 @@ export class HttpClient implements IHttpClient {
       body: this.serializeRequestBody(data, headers),
     };
 
-    // Create AbortController for timeout
+    // One controller serves both the timeout and the caller's AbortSignal.
+    const { signal } = config;
+    if (signal?.aborted) {
+      throw new SmsTransportException(
+        "Request aborted before it was sent",
+        "aborted",
+        undefined,
+        false,
+      );
+    }
+
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeout);
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeout);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
     requestOptions.signal = controller.signal;
 
     try {
       const response = await fetch(url, requestOptions);
-      clearTimeout(timeoutId);
-
       const responseData = await this.parseResponse<T>(response);
 
       // Convert node-fetch headers to plain object
@@ -70,15 +84,17 @@ export class HttpClient implements IHttpClient {
         headers: responseHeaders,
       };
     } catch (error) {
-      clearTimeout(timeoutId);
-
       const err = error as Error;
-      if (err.name === "AbortError") {
-        throw new SmsTransportException(
-          `Request timed out after ${timeout}ms`,
-          "timeout",
-          error,
-        );
+      if (err.name === "AbortError" || controller.signal.aborted) {
+        if (timedOut) {
+          throw new SmsTransportException(
+            `Request timed out after ${timeout}ms`,
+            "timeout",
+            error,
+          );
+        }
+        // Cancelled by the caller mid-flight: the request may have arrived.
+        throw new SmsTransportException("Request aborted", "aborted", error);
       }
 
       // DNS failures and refused connections happen before any byte of the
@@ -94,6 +110,9 @@ export class HttpClient implements IHttpClient {
         error,
         requestSent,
       );
+    } finally {
+      clearTimeout(timeoutId);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 

@@ -5,7 +5,7 @@
  */
 
 // Main service class
-export { SmsService, resolveCertainty } from "./services/sms-service";
+export { SmsService, resolveSubmissionState } from "./services/sms-service";
 
 // Driver factory
 export { SmsDriverFactory } from "./services/sms-driver-factory";
@@ -33,13 +33,24 @@ export {
 } from "./interfaces/sms-fallback.interface";
 
 export {
+  ISmsCallOptions,
+  ISmsClientReferenceCapability,
+  ISmsCreditCapability,
+  ISmsCreditResult,
+  ISmsDebugEvent,
   ISmsDriverCapabilities,
+  ISmsDriverOptions,
+  ISmsInquiryResult,
+  ISmsLogEvent,
   ISmsStatusResult,
   ISmsTokenRules,
   ISmsTokenSlot,
-  SmsCertainty,
+  SmsCreditUnit,
+  SmsDebugHook,
   SmsDeliveryStatus,
-  SmsRejectionCategory,
+  SmsFault,
+  SmsLogger,
+  SmsSubmissionState,
 } from "./interfaces/sms-outcome.interface";
 
 export {
@@ -79,7 +90,13 @@ export {
 } from "./exceptions/sms-exceptions";
 
 // Phone-number redaction helpers
-export { maskPhone, redactPhones, redactLogData } from "./utils/phone-mask";
+export {
+  maskPhone,
+  redactPhones,
+  redactLogData,
+  redactProviderPayload,
+} from "./utils/phone-mask";
+export { toIranNationalMobile } from "./utils/phone-format";
 
 // Capabilities, pattern-argument rules and provider code tables
 export {

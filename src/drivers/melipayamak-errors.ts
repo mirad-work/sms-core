@@ -1,4 +1,4 @@
-import { SmsRejectionCategory } from "../interfaces/sms-outcome.interface";
+import { SmsFault } from "../interfaces/sms-outcome.interface";
 
 /**
  * The single source of truth for Melipayamak `BaseServiceNumber` return codes.
@@ -29,7 +29,7 @@ export interface IMelipayamakErrorEntry {
   /** Exact `Value` returned by the provider. */
   code: string;
   message: string;
-  category: SmsRejectionCategory;
+  category: SmsFault;
   /** True when the sign or the meaning is not verified against a live response. */
   unverified: boolean;
   source: "docs" | "legacy-sign";
@@ -39,7 +39,7 @@ export interface IMelipayamakErrorEntry {
 const entry = (
   code: string,
   message: string,
-  category: SmsRejectionCategory,
+  category: SmsFault,
   source: IMelipayamakErrorEntry["source"],
   unverified: boolean,
   note?: string,
@@ -69,7 +69,7 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   entry(
     "-2",
     "Only one mobile number is allowed per request",
-    "OTHER",
+    "PROVIDER",
     "docs",
     true,
   ),
@@ -96,7 +96,7 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   entry(
     "-6",
     "Internal error, contact support",
-    "OTHER",
+    "PROVIDER",
     "docs",
     true,
     "pre-0.7.0 driver meaning for -6: system is being updated",
@@ -105,7 +105,7 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   entry(
     "-7",
     "Sender number error, contact support",
-    "OTHER",
+    "PROVIDER",
     "docs",
     true,
     "pre-0.7.0 driver meaning for -7: message contains filtered words",
@@ -133,7 +133,7 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   entry(
     "6",
     "System is being updated",
-    "OTHER",
+    "PROVIDER",
     "docs",
     true,
     "pre-0.7.0 driver meaning for 6: internal error, contact support",
@@ -143,7 +143,7 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   // unverified: sign (page 10; old driver -10)
   entry("10", "User account is not active", "ACCOUNT", "docs", true),
   // unverified: sign (page 11; old driver -11)
-  entry("11", "Message was not sent", "OTHER", "docs", true),
+  entry("11", "Message was not sent", "PROVIDER", "docs", true),
   // unverified: sign (page 12; old driver -12)
   entry("12", "User documents are incomplete", "ACCOUNT", "docs", true),
   // unverified: sign and meaning (new in 0.7.0)
@@ -153,7 +153,7 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
   // unverified: sign (page 18; old driver -18)
   entry("18", "Invalid mobile number", "RECIPIENT", "docs", true),
   // unverified: sign and meaning (page: 19 hourly limit; old driver: -19 daily limit)
-  entry("19", "Send limit reached", "OTHER", "docs", true),
+  entry("19", "Send limit reached", "PROVIDER", "docs", true),
   // unverified: sign and meaning (new in 0.7.0). The docs also say the shared
   // service line reaches numbers that blocked advertising, so confirm live.
   entry(
@@ -219,12 +219,12 @@ const ENTRIES: IMelipayamakErrorEntry[] = [
     "legacy-sign",
     true,
   ),
-  entry("-11", "Message was not sent", "OTHER", "legacy-sign", true),
+  entry("-11", "Message was not sent", "PROVIDER", "legacy-sign", true),
   entry("-12", "User documents are incomplete", "ACCOUNT", "legacy-sign", true),
   entry("-16", "No recipient number found", "RECIPIENT", "legacy-sign", true),
   entry("-17", "Message text is empty", "PATTERN", "legacy-sign", true),
   entry("-18", "Invalid mobile number", "RECIPIENT", "legacy-sign", true),
-  entry("-19", "Send limit reached", "OTHER", "legacy-sign", true),
+  entry("-19", "Send limit reached", "PROVIDER", "legacy-sign", true),
   entry(
     "-35",
     "Recipient is on the telecom blacklist",
