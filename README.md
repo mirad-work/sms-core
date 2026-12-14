@@ -94,7 +94,7 @@ Every send result states what is known about the submission in `state`:
 
 | `state`         | Meaning                                                      | Also set                                                 |
 | --------------- | ------------------------------------------------------------ | -------------------------------------------------------- |
-| `ACCEPTED`      | The provider took the message.                               | `messageId` (provider message id)                        |
+| `ACCEPTED`      | The provider took the message.                               | `messageId` (always, the exact provider id as a string)  |
 | `REJECTED`      | The provider answered and refused it.                        | `fault`, `fallbackEligible`, `providerCode`, `errorCode` |
 | `NOT_SUBMITTED` | The request provably never left.                             | `fallbackEligible`, `errorCode`, sometimes `fault`       |
 | `UNKNOWN`       | The message may or may not have been sent. **Never resend.** | `errorCode`, `failureKind`                               |
@@ -104,12 +104,20 @@ What produces each state:
 - `NOT_SUBMITTED`: validation that fails before any I/O (`fault` is `PATTERN` or `RECIPIENT`), a
   call whose `AbortSignal` was already aborted (`ABORTED_BEFORE_SEND`), and a connection that was
   never established (DNS failure or connection refused: `NETWORK_NOT_SENT`).
-- `REJECTED`: a provider error code the driver has a classification for, and a bare HTTP 4xx (except
-  408).
+- `REJECTED`: a provider error code the driver has a classification for, a bare HTTP 4xx (except
+  408), and an HTTP 307 or 308 redirect.
 - `UNKNOWN`: everything ambiguous. A timeout, a connection lost or a call aborted after the request
   left (`ABORTED`), HTTP 5xx and 408 (a gateway may already have forwarded the request), a response
   the driver cannot interpret (`UNPARSEABLE_RESPONSE`, including a Melipayamak "Ok" envelope without
-  a recId), and a provider code the driver has no classification for.
+  a recId), a provider code the driver has no classification for, a success answer whose message id
+  cannot be read exactly (`MESSAGE_ID_UNREADABLE`), and any redirect other than 307 and 308.
+
+**Redirects are never followed**, for any request: following one would replay the credentials and
+the message to a host you did not configure. For a send, 307 and 308 mean "repeat this request
+elsewhere", so this host did not process it: `REJECTED`, fault `PROVIDER`, never fallback eligible.
+Every other 3xx is `UNKNOWN`, because 303 (and, in practice, 301 and 302) can also answer a request
+that was processed. A status or credit lookup that is redirected fails with `HTTP_3xx`. A redirect
+usually means the configured `url` is wrong (for example `http://` instead of `https://`).
 
 `fault` is one of `RECIPIENT` (invalid, missing or blacklisted number), `PATTERN` (unknown or
 unapproved pattern, wrong or malformed arguments), `CREDIT`, `ACCOUNT` (credentials, access, allowed
@@ -124,10 +132,19 @@ fallback-eligible.
 
 A Melipayamak send is `ACCEPTED` only when `Value` is a numeric recId longer than 15 digits.
 
-`ACCEPTED` normally comes with `messageId`, but the provider decides: Kavenegar can answer 200 with
-no entry, SMS.ir status 1 with no id, and a Melipayamak recId that arrives as a JSON number has
-already lost precision and is withheld. Such a send is still `ACCEPTED` (resending would duplicate
-it); it just cannot be polled, so check `messageId` before calling `getStatus()`.
+`ACCEPTED` always carries `messageId`, the provider's id as an exact string. Provider ids can be
+JSON numbers beyond `Number.MAX_SAFE_INTEGER` (a 19-digit Melipayamak recId), so the built-in
+`HttpClient` parses responses with `parseJsonLossless`, which returns every integer of 16 or more
+digits as a string. If a success answer has no id, or the id cannot be read exactly (a custom
+`IHttpClient` that already rounded it with `JSON.parse`), the result is `UNKNOWN` with
+`MESSAGE_ID_UNREADABLE`: the message was probably sent, so it must not be resent, but it cannot be
+tracked.
+
+`providerCode` is only ever a numeric provider code (`"418"`, `"-5"`, `"RetStatus:35"`) or a
+constant of this library (`NON_NUMERIC_VALUE`, `UNRECOGNIZED_RESPONSE`, `MESSAGE_ID_UNREADABLE`).
+Text a provider puts in a code or message field can contain message content or personal data, so it
+never reaches `providerCode`, `error`, or a log event: `error` is always a message written by this
+library. The provider's own text is available only through the opt-in `debug` hook.
 
 A driver built without its credentials returns `NOT_SUBMITTED` (`MISSING_CREDENTIALS`, fault
 `ACCOUNT`) instead of making a request that the provider would count as a failed login.

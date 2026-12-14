@@ -145,13 +145,15 @@ describe("Melipayamak success test", () => {
     expect(result.state).toBe("ACCEPTED");
   });
 
-  it("does not report a precision-losing numeric recId as a usable id", async () => {
+  it("reports a precision-losing numeric recId as UNKNOWN, never ACCEPTED without an id", async () => {
     const { result } = await send(["1"], {
       Value: 4658293847561029384,
       RetStatus: 1,
       StrRetStatus: "Ok",
     });
-    expect(result.state).toBe("ACCEPTED");
+    expect(result.state).toBe("UNKNOWN");
+    expect(result.errorCode).toBe("MESSAGE_ID_UNREADABLE");
+    expect(result.fallbackEligible).toBe(false);
     expect(result.messageId).toBeUndefined();
   });
 

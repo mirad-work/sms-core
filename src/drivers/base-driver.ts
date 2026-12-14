@@ -53,6 +53,37 @@ export interface ISmsErrorDetails {
   fallbackEligible?: boolean;
 }
 
+function httpErrorMessage(status?: number): string {
+  if (!status) return "HTTP request failed";
+  return status >= 300 && status < 400
+    ? `HTTP ${status}: redirect not followed`
+    : `HTTP ${status}`;
+}
+
+/** A provider code: a short integer, optionally as `RetStatus:<n>`. */
+const NUMERIC_PROVIDER_CODE = /^(?:RetStatus:)?-?\d{1,10}$/;
+/** A stable code defined by this library, e.g. `NON_NUMERIC_VALUE`. */
+const LOCAL_PROVIDER_CODE = /^[A-Z][A-Z0-9_]{0,39}$/;
+
+/**
+ * `providerCode` only ever holds a numeric provider code or a local constant.
+ * Anything else a provider put in a code field is free text that can carry
+ * message content or personal data, and is replaced.
+ */
+export function safeProviderCode(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && Math.abs(value) < 1e10
+      ? String(value)
+      : "UNRECOGNIZED_RESPONSE";
+  }
+  if (typeof value !== "string") return "UNRECOGNIZED_RESPONSE";
+  const code = value.trim();
+  return NUMERIC_PROVIDER_CODE.test(code) || LOCAL_PROVIDER_CODE.test(code)
+    ? code
+    : "UNRECOGNIZED_RESPONSE";
+}
+
 /**
  * Abstract base class for all SMS drivers
  * Provides common functionality and enforces interface implementation
@@ -192,11 +223,12 @@ export abstract class BaseSmsDriver implements ISmsDriver {
         ? table[code]
         : undefined;
 
+    const safeCode = safeProviderCode(code);
     const result: ISmsStatusResult = {
       messageId: String(messageId),
       status: known ? known.status : "UNKNOWN",
       supported: true,
-      providerCode: code,
+      providerCode: safeCode,
       // An unlisted code is by definition an unverified mapping.
       unverified: known ? known.unverified : true,
       observedAt: new Date().toISOString(),
@@ -206,7 +238,7 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       event: "status.result",
       messageId: result.messageId,
       status: result.status,
-      providerCode: code,
+      providerCode: safeCode,
     });
     return result;
   }
@@ -279,7 +311,8 @@ export abstract class BaseSmsDriver implements ISmsDriver {
     let errorCode = fallbackCode;
 
     if (error instanceof HttpException) {
-      message = error.message;
+      // The exception message can carry the server's reason phrase.
+      message = httpErrorMessage(error._status);
       errorCode = `HTTP_${error._status || "ERROR"}`;
     } else if (error instanceof SmsTransportException) {
       message = error.message;
@@ -448,10 +481,11 @@ export abstract class BaseSmsDriver implements ISmsDriver {
     try {
       const response = await requestFn();
 
-      // Check for HTTP error status codes
-      if (response.status >= 400) {
+      // A redirect is never followed (see HttpClient) and is an error here;
+      // the reason phrase is server text and stays out of the message.
+      if (response.status >= 300) {
         throw new HttpException(
-          `HTTP ${response.status}: ${response.statusText}`,
+          httpErrorMessage(response.status),
           response.status,
           response.data,
         );
@@ -494,17 +528,47 @@ export abstract class BaseSmsDriver implements ISmsDriver {
   }
 
   /**
+   * Read a provider message id exactly, as a string. A JSON number beyond
+   * Number.MAX_SAFE_INTEGER has already lost digits and is refused, as is
+   * anything that is not a plain id token.
+   */
+  protected exactMessageId(raw: unknown): string | undefined {
+    if (typeof raw === "bigint") return raw >= 0 ? String(raw) : undefined;
+    if (typeof raw === "number") {
+      return Number.isSafeInteger(raw) && raw >= 0 ? String(raw) : undefined;
+    }
+    if (typeof raw !== "string") return undefined;
+    const id = raw.trim();
+    return /^[\w.-]{1,128}$/.test(id) ? id : undefined;
+  }
+
+  /**
    * Create a standardized success response. The raw provider body is not put
    * on the result; it only reaches the opt-in debug hook, redacted.
+   *
+   * ACCEPTED always carries the exact provider id. A success whose id is
+   * missing or cannot be read exactly is UNKNOWN: the message was probably
+   * sent, but it can be neither tracked nor safely resent.
    */
   protected createSuccessResponse(
     data: unknown,
-    messageId?: string,
+    messageId?: unknown,
   ): ISmsResponse {
+    const id = this.exactMessageId(messageId);
+    if (id === undefined) {
+      return this.createErrorResponse(
+        "Provider accepted the message but its id could not be read exactly",
+        "MESSAGE_ID_UNREADABLE",
+        data,
+        "unparseable",
+        "unknown",
+        { providerCode: "MESSAGE_ID_UNREADABLE" },
+      );
+    }
     this.debugPayload("submit", data);
     return {
       success: true,
-      messageId,
+      messageId: id,
       submissionStatus: "accepted",
       state: "ACCEPTED",
     };
@@ -559,8 +623,9 @@ export abstract class BaseSmsDriver implements ISmsDriver {
         details.fallbackEligible ??
         (fault !== "RECIPIENT" && !details.unverified);
     }
-    if (details.providerCode !== undefined) {
-      response.providerCode = details.providerCode;
+    const providerCode = safeProviderCode(details.providerCode);
+    if (providerCode !== undefined) {
+      response.providerCode = providerCode;
     }
     if (details.unverified) {
       response.unverified = true;
@@ -613,7 +678,16 @@ export abstract class BaseSmsDriver implements ISmsDriver {
       const status = error._status || 0;
       // A 4xx is the provider refusing the request. A 5xx (or 408) can come
       // from a gateway after the request was forwarded, so it is not definite.
-      const definite = status >= 400 && status < 500 && status !== 408;
+      //
+      // Redirects are never followed. 307 and 308 mean "repeat this request
+      // elsewhere", so this host did not process it: a definite refusal, but
+      // never fallback eligible. 303 (and 301/302, which servers also use
+      // that way) can follow a request that WAS processed, so every other
+      // 3xx is UNKNOWN.
+      const definite =
+        status === 307 ||
+        status === 308 ||
+        (status >= 400 && status < 500 && status !== 408);
       const fault: SmsFault =
         status === 401 || status === 403
           ? "ACCOUNT"
@@ -621,7 +695,7 @@ export abstract class BaseSmsDriver implements ISmsDriver {
             ? "CREDIT"
             : "PROVIDER";
       return this.createErrorResponse(
-        error.message,
+        httpErrorMessage(status),
         `HTTP_${error._status || "ERROR"}`,
         error._originalError,
         "http",

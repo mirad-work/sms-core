@@ -108,6 +108,7 @@ export class IppanelDriver extends BaseSmsDriver {
       if (
         error instanceof HttpException &&
         error._status &&
+        error._status >= 400 &&
         error._status < 500 &&
         error._originalError
       ) {
@@ -162,46 +163,21 @@ export class IppanelDriver extends BaseSmsDriver {
     if (
       !response ||
       typeof response !== "object" ||
-      typeof response.code !== "number"
+      typeof response.code !== "number" ||
+      !Number.isInteger(response.code) ||
+      Math.abs(response.code) > 9999
     ) {
       return this.createUnparseableResponse(response);
     }
 
     if (response.code === 200) {
-      const messageId = response.data?.messageId as unknown;
       return this.createSuccessResponse(
         response,
-        messageId === undefined || messageId === null
-          ? undefined
-          : String(messageId),
+        response.data?.messageId as unknown,
       );
     } else {
-      // Handle different error formats
-      let errorMessage = "Unknown error";
-
-      if (typeof response.errorMessage === "string") {
-        errorMessage = response.errorMessage;
-      } else if (
-        response.errorMessage &&
-        typeof response.errorMessage === "object"
-      ) {
-        // Handle validation errors (422) where errorMessage is an object
-        const errorObj = response.errorMessage as Record<string, unknown>;
-        const errorMessages: string[] = [];
-
-        Object.entries(errorObj).forEach(([key, value]) => {
-          if (Array.isArray(value)) {
-            errorMessages.push(`${key}: ${value.join(", ")}`);
-          } else {
-            errorMessages.push(`${key}: ${String(value)}`);
-          }
-        });
-
-        errorMessage = errorMessages.join("; ") || "Unknown error";
-      } else if (response.status) {
-        errorMessage = response.status;
-      }
-
+      // IPPanel error text (including per-field validation messages) is free
+      // text and is not passed on; it reaches only the opt-in debug hook.
       const code = response.code;
       // Only codes with one clear meaning are classified; the rest (including
       // 5xx and the catch-all 400/422 envelopes) are not proven refusals.
@@ -213,7 +189,7 @@ export class IppanelDriver extends BaseSmsDriver {
             : undefined;
       if (!fault) {
         return this.createUnclassifiedResponse(
-          errorMessage,
+          `IPPanel returned unclassified code ${code}`,
           `IPPANEL_${code}`,
           response,
           String(code),
@@ -221,7 +197,9 @@ export class IppanelDriver extends BaseSmsDriver {
       }
 
       return this.createErrorResponse(
-        errorMessage,
+        fault === "ACCOUNT"
+          ? "IPPanel refused the API key"
+          : "IPPanel refused the pattern or its variables",
         `IPPANEL_${code}`,
         response,
         "provider_rejection",

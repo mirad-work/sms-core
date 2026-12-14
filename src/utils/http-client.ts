@@ -2,6 +2,7 @@ import fetch, { RequestInit } from "node-fetch";
 import { IHttpClient } from "../interfaces/http-client.interface";
 import { HttpRequestConfig, HttpResponse } from "../types/driver-types";
 import { SmsTransportException } from "../exceptions/sms-exceptions";
+import { parseJsonLossless } from "./lossless-json";
 
 const NOT_SENT_ERROR_CODES = new Set([
   "ENOTFOUND",
@@ -44,6 +45,9 @@ export class HttpClient implements IHttpClient {
         ...headers,
       },
       body: this.serializeRequestBody(data, headers),
+      // Never follow a redirect: it would replay credentials and the message
+      // to a host the caller did not configure. The 3xx is returned as is.
+      redirect: "manual",
     };
 
     // One controller serves both the timeout and the caller's AbortSignal.
@@ -69,7 +73,10 @@ export class HttpClient implements IHttpClient {
 
     try {
       const response = await fetch(url, requestOptions);
-      const responseData = await this.parseResponse<T>(response);
+      const redirected = response.status >= 300 && response.status < 400;
+      const responseData = redirected
+        ? (undefined as unknown as T)
+        : await this.parseResponse<T>(response);
 
       // Convert node-fetch headers to plain object
       const responseHeaders: Record<string, string> = {};
@@ -231,7 +238,8 @@ export class HttpClient implements IHttpClient {
     const contentType = response.headers.get("content-type");
 
     if (contentType && contentType.includes("application/json")) {
-      return (await response.json()) as T;
+      // Long integer ids must survive parsing digit for digit.
+      return parseJsonLossless(await response.text()) as T;
     } else {
       return (await response.text()) as unknown as T;
     }

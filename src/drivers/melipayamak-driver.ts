@@ -196,12 +196,11 @@ export class MelipayamakDriver extends BaseSmsDriver {
       return this.createUnparseableResponse(response);
     }
 
-    // With no usable Value, RetStatus is the only code the provider gave.
-    const retStatus =
-      typeof response.RetStatus === "number" ||
-      typeof response.RetStatus === "string"
-        ? `RetStatus:${String(response.RetStatus).slice(0, 16)}`
-        : undefined;
+    // With no usable Value, RetStatus is the only code the provider gave. It
+    // is kept only when it is a short integer; never as text.
+    const retStatus = /^-?\d{1,6}$/.test(String(response.RetStatus).trim())
+      ? `RetStatus:${String(response.RetStatus).trim()}`
+      : undefined;
 
     const raw = response.Value;
     if (typeof raw !== "string" && typeof raw !== "number") {
@@ -214,10 +213,10 @@ export class MelipayamakDriver extends BaseSmsDriver {
     }
 
     if (isMelipayamakRecId(value)) {
-      // A JSON number this large has already lost precision: accepted, but the
-      // id cannot be trusted for status lookups.
-      const messageId = typeof raw === "string" ? value : undefined;
-      return this.createSuccessResponse(response, messageId);
+      // HttpClient hands long integers over as exact strings. A recId that is
+      // still a JSON number (another HTTP client) has lost digits, and
+      // createSuccessResponse then reports UNKNOWN instead of a wrong id.
+      return this.createSuccessResponse(response, raw);
     }
 
     const known = lookupMelipayamakSendError(value);
@@ -236,6 +235,11 @@ export class MelipayamakDriver extends BaseSmsDriver {
       );
     }
 
-    return this.createUnparseableResponse(response, value.slice(0, 32));
+    // `Value` can hold arbitrary provider text. Only an integer code is
+    // passed on; text never reaches providerCode, logs or the error message.
+    return this.createUnparseableResponse(
+      response,
+      /^-?\d{1,10}$/.test(value) ? value : "NON_NUMERIC_VALUE",
+    );
   }
 }

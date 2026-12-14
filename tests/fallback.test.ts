@@ -97,7 +97,7 @@ describe("SmsService fallback policy", () => {
           failureKind,
           error: "ambiguous",
         }),
-        [DriverType.SMSIR]: driver({ success: true }),
+        [DriverType.SMSIR]: driver({ success: true, messageId: "m-1" }),
       });
 
       const result = await service(config(), factory).verify(message);
@@ -116,7 +116,7 @@ describe("SmsService fallback policy", () => {
         failureKind: "recipient",
         errorCode: "KAVENEGAR_411",
       }),
-      [DriverType.SMSIR]: driver({ success: true }),
+      [DriverType.SMSIR]: driver({ success: true, messageId: "m-1" }),
     });
 
     const result = await service(config(), factory).verify(message);
@@ -127,7 +127,7 @@ describe("SmsService fallback policy", () => {
 
   it("puts an explicit driver first and de-duplicates the configured order", async () => {
     const factory = new StubFactory({
-      [DriverType.KAVENEGAR]: driver({ success: true }),
+      [DriverType.KAVENEGAR]: driver({ success: true, messageId: "m-1" }),
       [DriverType.SMSIR]: driver({
         success: false,
         submissionStatus: "rejected",
@@ -156,7 +156,7 @@ describe("SmsService fallback policy", () => {
         success: false,
         submissionStatus: "rejected",
       }),
-      [DriverType.SMSIR]: driver({ success: true }, received),
+      [DriverType.SMSIR]: driver({ success: true, messageId: "m-1" }, received),
     });
 
     await service(config(), factory).verify({
@@ -206,7 +206,7 @@ describe("SmsService fallback policy", () => {
         success: false,
         submissionStatus: "rejected",
       }),
-      [DriverType.SMSIR]: driver({ success: true }),
+      [DriverType.SMSIR]: driver({ success: true, messageId: "m-1" }),
     });
     const cfg = config({
       fallback: {
@@ -257,7 +257,7 @@ describe("SmsService fallback policy", () => {
         success: false,
         submissionStatus: "rejected",
       }),
-      [DriverType.SMSIR]: driver({ success: true }),
+      [DriverType.SMSIR]: driver({ success: true, messageId: "m-1" }),
     });
     const cfg = config({
       fallback: { enabled: false, order: [DriverType.SMSIR] },
@@ -270,6 +270,37 @@ describe("SmsService fallback policy", () => {
 
     expect(result.success).toBe(true);
     expect(result.attempts).toHaveLength(2);
+  });
+
+  it("turns a custom driver's success without a message id into UNKNOWN and stops", async () => {
+    const factory = new StubFactory({
+      [DriverType.KAVENEGAR]: driver({ success: true }),
+      [DriverType.SMSIR]: driver({ success: true, messageId: "two" }),
+    });
+
+    const result = await service(config(), factory).verify(message);
+
+    expect(result).toMatchObject({
+      success: false,
+      state: "UNKNOWN",
+      submissionStatus: "unknown",
+      fallbackEligible: false,
+    });
+    expect(result.messageId).toBeUndefined();
+    expect(factory.calls).toEqual([DriverType.KAVENEGAR]);
+  });
+
+  it("returns a custom driver's safe numeric message id as a string", async () => {
+    const factory = new StubFactory({
+      [DriverType.KAVENEGAR]: driver({
+        success: true,
+        messageId: 42 as unknown as string,
+      }),
+    });
+
+    const result = await service(config(), factory).verify(message);
+
+    expect(result).toMatchObject({ state: "ACCEPTED", messageId: "42" });
   });
 
   it("does not expose attempts when fallback is disabled", async () => {

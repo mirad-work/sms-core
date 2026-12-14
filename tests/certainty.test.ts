@@ -168,7 +168,7 @@ describe("HttpClient transport classification", () => {
       status: 200,
       statusText: "OK",
       headers: headers("application/json"),
-      json: async () => ({ ok: true }),
+      text: async () => '{"ok":true}',
     });
     mockedFetch.mockResolvedValueOnce({
       status: 502,
@@ -313,7 +313,7 @@ describe("send outcome state", () => {
       unverified: true,
       fallbackEligible: false,
       errorCode: "IPPANEL_422",
-      error: "code: invalid",
+      error: "IPPanel refused the pattern or its variables",
     });
     await expect(make(unauthorized).verify(message)).resolves.toMatchObject({
       state: "REJECTED",

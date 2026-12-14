@@ -152,11 +152,11 @@ describe("Kavenegar delivery status", () => {
     await expect(kavenegar(refused).getStatus("1")).resolves.toMatchObject({
       status: "UNKNOWN",
       supported: true,
-      error: "invalid key",
+      error: "Kavenegar status lookup failed",
     });
     await expect(kavenegar(httpError).getStatus("1")).resolves.toMatchObject({
       status: "UNKNOWN",
-      error: "too many",
+      error: "Kavenegar status lookup failed (code 414)",
     });
     await expect(kavenegar(plain).getStatus("1")).resolves.toMatchObject({
       status: "UNKNOWN",
@@ -219,7 +219,7 @@ describe("SMS.ir delivery status", () => {
 
     await expect(smsir(refused).getStatus("1")).resolves.toMatchObject({
       status: "UNKNOWN",
-      error: "bad key",
+      error: "SMS.ir status lookup failed",
     });
     await expect(smsir(broken).getStatus("1")).resolves.toMatchObject({
       status: "UNKNOWN",

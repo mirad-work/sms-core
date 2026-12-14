@@ -114,7 +114,30 @@ a masked destination instead of free-text lines with a payload. Pass `logger` to
 yourself, or `logger: false` to silence them. A custom driver that calls the protected `log()` still
 works; its `data` argument is no longer written.
 
-### 8. Smaller changes
+### 8. `ACCEPTED` always has a `messageId`; redirects; provider text
+
+- A success answer whose id is missing or cannot be read exactly is now `UNKNOWN` with
+  `errorCode: "MESSAGE_ID_UNREADABLE"` instead of a success without `messageId`. With the built-in
+  `HttpClient` long numeric ids are preserved, so this only happens when the provider really sent no
+  id. If you inject your own `IHttpClient`, parse response bodies with the exported
+  `parseJsonLossless(text)` instead of `JSON.parse`, or ids beyond 2^53 will be reported as
+  `UNKNOWN`.
+- As a side effect of the lossless parsing, any JSON integer of 16 or more digits in a response
+  reaches a driver as a string.
+- A custom driver must return a `messageId` with a success. `createSuccessResponse(data)` without an
+  id, and any driver result with `success: true` and no `messageId` that passes through
+  `SmsService`, becomes the `UNKNOWN` result above.
+- HTTP redirects are no longer followed. If your configured `url` relied on one (for example an
+  `http://` address that redirected to `https://`), set the final address. A redirected send is
+  `REJECTED` (307/308) or `UNKNOWN` (other 3xx) with `errorCode: "HTTP_3xx"`.
+- `error` no longer contains the provider's own message (Kavenegar `return.message`, SMS.ir
+  `message`, IPPanel `errorMessage`, the HTTP reason phrase). Branch on `errorCode`, `providerCode`
+  and `fault`; use the `debug` hook to see the provider's text. `HTTP 400: Bad Request` became
+  `HTTP 400`.
+- `providerCode` is a numeric code or a local constant; unrecognised Melipayamak text in `Value`
+  gives `NON_NUMERIC_VALUE` instead of the first 32 characters of that text.
+
+### 9. Smaller changes
 
 - `SMS_MELIPAYAMAK_API_KEY` now fills `IMelipayamakConfig.apiKey` instead of `password`. The request
   is the same. `IMelipayamakConfig.password` became optional in the type (one of `password` or
@@ -124,9 +147,8 @@ works; its `data` argument is no longer written.
 - `SmsFailureKind` gained `"unparseable"` and `"aborted"`; `SmsAttemptOutcome` gained
   `"not_submitted"`. Update exhaustive `switch` statements.
 - `ISmsMessage.tokens` is typed `Record<string, unknown> | readonly unknown[]`.
-- SMS.ir and IPPanel `messageId` values are always strings (SMS.ir used to pass a number through).
+- `messageId` values are always strings on every driver (SMS.ir used to pass a number through).
 - The mock driver rejects empty token values.
-- Provider `error` strings have phone numbers masked.
 - Kavenegar and SMS.ir refusals that arrive with an HTTP 4xx status now report the provider code
   (`KAVENEGAR_418`, `SMSIR_104`) and `failureKind: "provider_rejection"` or `"recipient"`, instead
   of `HTTP_4xx` and `failureKind: "http"`.

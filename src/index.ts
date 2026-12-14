@@ -97,6 +97,7 @@ export {
   redactProviderPayload,
 } from "./utils/phone-mask";
 export { toIranNationalMobile } from "./utils/phone-format";
+export { parseJsonLossless } from "./utils/lossless-json";
 
 // Capabilities, pattern-argument rules and provider code tables
 export {

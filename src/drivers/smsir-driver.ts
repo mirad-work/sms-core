@@ -38,16 +38,18 @@ interface SmsIrApiResponse {
  * every response classified through this table carries `unverified: true`.
  * Unlisted codes are `OTHER`.
  */
-const SMSIR_REJECTIONS: Readonly<Record<string, SmsFault>> = {
-  "10": "ACCOUNT", // invalid API key
-  "11": "ACCOUNT", // inactive API key
-  "12": "ACCOUNT", // IP restriction
-  "13": "ACCOUNT", // inactive account
-  "14": "ACCOUNT", // suspended account
-  "102": "CREDIT", // insufficient credit
-  "104": "RECIPIENT", // invalid mobile
-  "112": "PATTERN", // template not found
-  "113": "PATTERN", // invalid template parameters
+const SMSIR_REJECTIONS: Readonly<
+  Record<string, { fault: SmsFault; message: string }>
+> = {
+  "10": { fault: "ACCOUNT", message: "Invalid API key" },
+  "11": { fault: "ACCOUNT", message: "Inactive API key" },
+  "12": { fault: "ACCOUNT", message: "IP restriction" },
+  "13": { fault: "ACCOUNT", message: "Inactive account" },
+  "14": { fault: "ACCOUNT", message: "Suspended account" },
+  "102": { fault: "CREDIT", message: "Insufficient credit" },
+  "104": { fault: "RECIPIENT", message: "Invalid mobile number" },
+  "112": { fault: "PATTERN", message: "Template not found" },
+  "113": { fault: "PATTERN", message: "Invalid template parameters" },
 };
 
 /**
@@ -139,11 +141,7 @@ export class SmsIrDriver extends BaseSmsDriver {
         !body.data ||
         typeof body.data !== "object"
       ) {
-        return this.createStatusError(
-          id,
-          (body && typeof body === "object" && body.message) ||
-            "SMS.ir status lookup failed",
-        );
+        return this.createStatusError(id, "SMS.ir status lookup failed");
       }
 
       return {
@@ -200,7 +198,10 @@ export class SmsIrDriver extends BaseSmsDriver {
   private envelopeFromHttpError(error: unknown): SmsIrApiResponse | undefined {
     if (!(error instanceof HttpException)) return undefined;
     // A 5xx may come from a gateway after the request was forwarded.
-    if (!error._status || error._status >= 500) return undefined;
+    // A 3xx is a redirect that was not followed, not a provider answer.
+    if (!error._status || error._status < 400 || error._status >= 500) {
+      return undefined;
+    }
     const body = error._originalError as SmsIrApiResponse | undefined;
     if (
       body &&
@@ -220,7 +221,9 @@ export class SmsIrDriver extends BaseSmsDriver {
     if (
       !response ||
       typeof response !== "object" ||
-      typeof response.status !== "number"
+      typeof response.status !== "number" ||
+      !Number.isInteger(response.status) ||
+      Math.abs(response.status) > 9999
     ) {
       return this.createUnparseableResponse(response);
     }
@@ -231,20 +234,16 @@ export class SmsIrDriver extends BaseSmsDriver {
         response.data && typeof response.data === "object"
           ? response.data.messageId
           : undefined;
-      return this.createSuccessResponse(
-        response,
-        messageId === undefined || messageId === null
-          ? undefined
-          : String(messageId),
-      );
+      return this.createSuccessResponse(response, messageId);
     }
 
     const code = String(response.status);
-    const fault = SMSIR_REJECTIONS[code];
-    if (!fault) {
-      // No classification for this code: not a proven refusal.
+    const known = SMSIR_REJECTIONS[code];
+    if (!known) {
+      // No classification for this code: not a proven refusal. The provider's
+      // own message is free text and is not passed on.
       return this.createUnclassifiedResponse(
-        response.message || "SMS.ir error",
+        `SMS.ir returned unclassified code ${code}`,
         `SMSIR_${code}`,
         response,
         code,
@@ -252,13 +251,13 @@ export class SmsIrDriver extends BaseSmsDriver {
     }
 
     return this.createErrorResponse(
-      response.message || "Unknown error",
+      known.message,
       `SMSIR_${code}`,
       response,
-      fault === "RECIPIENT" ? "recipient" : "provider_rejection",
+      known.fault === "RECIPIENT" ? "recipient" : "provider_rejection",
       "rejected",
       // The whole SMS.ir table is unverified, so never fallback eligible.
-      { fault, providerCode: code, unverified: true },
+      { fault: known.fault, providerCode: code, unverified: true },
     );
   }
 }

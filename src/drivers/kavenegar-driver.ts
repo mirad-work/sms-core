@@ -40,21 +40,33 @@ interface KavenegarApiResponse {
  * eligible until confirmed.
  */
 const KAVENEGAR_REJECTIONS: Readonly<
-  Record<string, { fault: SmsFault; unverified?: true }>
+  Record<string, { fault: SmsFault; message: string; unverified?: true }>
 > = {
-  "400": { fault: "PROVIDER", unverified: true }, // incomplete parameters
-  "401": { fault: "ACCOUNT", unverified: true }, // account disabled
-  "403": { fault: "ACCOUNT", unverified: true }, // invalid API key
-  "406": { fault: "PROVIDER", unverified: true }, // required parameter empty
-  "407": { fault: "ACCOUNT", unverified: true }, // IP/access restriction
-  "411": { fault: "RECIPIENT" }, // invalid receptor
-  "418": { fault: "CREDIT" }, // insufficient credit
-  "422": { fault: "PATTERN" }, // unsupported character in data
-  "424": { fault: "PATTERN" }, // template not found or not approved
-  "426": { fault: "ACCOUNT" }, // advanced service required
-  "428": { fault: "PATTERN" }, // token not usable for a voice call
-  "431": { fault: "PATTERN" }, // invalid token structure
-  "432": { fault: "PATTERN" }, // token parameter not found in template
+  "400": {
+    fault: "PROVIDER",
+    message: "Incomplete parameters",
+    unverified: true,
+  },
+  "401": { fault: "ACCOUNT", message: "Account disabled", unverified: true },
+  "403": { fault: "ACCOUNT", message: "Invalid API key", unverified: true },
+  "406": {
+    fault: "PROVIDER",
+    message: "Required parameter empty",
+    unverified: true,
+  },
+  "407": {
+    fault: "ACCOUNT",
+    message: "IP or access restriction",
+    unverified: true,
+  },
+  "411": { fault: "RECIPIENT", message: "Invalid receptor" },
+  "418": { fault: "CREDIT", message: "Insufficient credit" },
+  "422": { fault: "PATTERN", message: "Unsupported character in data" },
+  "424": { fault: "PATTERN", message: "Template not found or not approved" },
+  "426": { fault: "ACCOUNT", message: "Advanced service required" },
+  "428": { fault: "PATTERN", message: "Token not usable for a voice call" },
+  "431": { fault: "PATTERN", message: "Invalid token structure" },
+  "432": { fault: "PATTERN", message: "Token parameter not found in template" },
 };
 
 /**
@@ -229,10 +241,7 @@ export class KavenegarDriver extends BaseSmsDriver {
         !Array.isArray(data.entries)
       ) {
         return ids.map((id) =>
-          this.createStatusError(
-            id,
-            data?.return?.message || "Kavenegar status lookup failed",
-          ),
+          this.createStatusError(id, "Kavenegar status lookup failed"),
         );
       }
 
@@ -258,7 +267,7 @@ export class KavenegarDriver extends BaseSmsDriver {
         envelope
           ? this.createStatusError(
               id,
-              envelope.return?.message || "Kavenegar status lookup failed",
+              `Kavenegar status lookup failed (code ${envelope.return!.status})`,
             )
           : this.createStatusError(id, error),
       );
@@ -274,7 +283,10 @@ export class KavenegarDriver extends BaseSmsDriver {
   ): KavenegarApiResponse | undefined {
     if (!(error instanceof HttpException)) return undefined;
     // A 5xx may come from a gateway after the request was forwarded.
-    if (!error._status || error._status >= 500) return undefined;
+    // A 3xx is a redirect that was not followed, not a provider answer.
+    if (!error._status || error._status < 400 || error._status >= 500) {
+      return undefined;
+    }
     const body = error._originalError as KavenegarApiResponse | undefined;
     if (
       body &&
@@ -299,18 +311,18 @@ export class KavenegarDriver extends BaseSmsDriver {
     if (
       !response ||
       typeof response !== "object" ||
-      typeof status !== "number"
+      typeof status !== "number" ||
+      !Number.isInteger(status) ||
+      status < 0 ||
+      status > 9999
     ) {
       return this.createUnparseableResponse(response);
     }
 
     if (status === 200) {
-      const messageId = response.entries?.[0]?.messageid;
       return this.createSuccessResponse(
         response,
-        messageId === undefined || messageId === null
-          ? undefined
-          : String(messageId),
+        response.entries?.[0]?.messageid,
       );
     }
 
@@ -318,8 +330,9 @@ export class KavenegarDriver extends BaseSmsDriver {
     const known = status < 500 ? KAVENEGAR_REJECTIONS[code] : undefined;
     if (!known) {
       // A 5xx, or a code with no classification: not a proven refusal.
+      // The provider's own message is free text and is not passed on.
       return this.createUnclassifiedResponse(
-        response.return?.message || "Kavenegar error",
+        `Kavenegar returned unclassified code ${code}`,
         `KAVENEGAR_${code}`,
         response,
         code,
@@ -327,7 +340,7 @@ export class KavenegarDriver extends BaseSmsDriver {
     }
 
     return this.createErrorResponse(
-      response.return?.message || "Unknown error",
+      known.message,
       `KAVENEGAR_${code}`,
       response,
       known.fault === "RECIPIENT" ? "recipient" : "provider_rejection",

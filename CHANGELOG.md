@@ -68,7 +68,16 @@ See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking chan
   `MessageValidationException`.
 - Several Melipayamak codes changed meaning to follow the provider documentation (`2`, `6`, `-5`,
   `-6`, `-7`, `-10`).
-- SMS.ir and IPPanel message ids are always returned as strings.
+- **`ACCEPTED` always carries the exact `messageId`.** `HttpClient` parses JSON with
+  `parseJsonLossless` (exported), which keeps integers of 16 or more digits as strings, so a long
+  numeric recId or message id survives digit for digit. A success answer without a readable id is
+  `UNKNOWN` (`MESSAGE_ID_UNREADABLE`) on every driver, including a custom driver that calls
+  `createSuccessResponse()` without an id.
+- **Redirects are never followed** (`redirect: "manual"` on every request). On a send, HTTP 307/308
+  is `REJECTED` (fault `PROVIDER`, not fallback eligible) and any other 3xx is `UNKNOWN`; a
+  redirected status or credit lookup is an error.
+- **`error` is always a message written by this library.** Kavenegar, SMS.ir and IPPanel error text
+  and the HTTP reason phrase are no longer copied into `error`.
 - Driver constructors take an optional third argument, `{ logger, debug }`. The console log lines
   changed to structured events.
 
@@ -76,6 +85,10 @@ See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking chan
 
 - Recipient phone numbers no longer appear in driver logs or in `error` strings; they are masked as
   `0912***4567`. Logs no longer include any provider payload.
+- `providerCode` holds only a numeric provider code or a local constant (`NON_NUMERIC_VALUE`,
+  `UNRECOGNIZED_RESPONSE`, `MESSAGE_ID_UNREADABLE`). Provider free text never reaches
+  `providerCode`, `error` or a log event.
+- Credentials and message content are no longer replayed to another host through an HTTP redirect.
 
 ## [0.6.1] - 2026-09-25
 

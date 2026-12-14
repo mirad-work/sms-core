@@ -34,7 +34,29 @@ export function resolveSubmissionState(
 
 /** Fill in `state`, `fault`, `fallbackEligible` and the legacy fields. */
 function withState(response: ISmsResponse): ISmsResponse {
-  const state = resolveSubmissionState(response);
+  let state = resolveSubmissionState(response);
+
+  // ACCEPTED always carries the provider id as a string, also for a custom
+  // driver. A success without one may well have been sent, but it cannot be
+  // tracked: UNKNOWN, never ACCEPTED without an id.
+  if (state === "ACCEPTED") {
+    const raw: unknown = response.messageId;
+    const messageId =
+      typeof raw === "number" && Number.isSafeInteger(raw) ? String(raw) : raw;
+    if (typeof messageId !== "string" || messageId.trim() === "") {
+      state = "UNKNOWN";
+      response = {
+        ...response,
+        messageId: undefined,
+        error:
+          "Provider accepted the message but its id could not be read exactly",
+        errorCode: "MESSAGE_ID_UNREADABLE",
+        failureKind: "unparseable",
+      };
+    } else {
+      response = { ...response, messageId };
+    }
+  }
   const definite = state === "REJECTED" || state === "NOT_SUBMITTED";
   const result: ISmsResponse = {
     ...response,

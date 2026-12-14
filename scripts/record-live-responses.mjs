@@ -129,6 +129,8 @@ const call = async ({ url, method = "POST", form, json, headers = {} }) => {
           ? JSON.stringify(json)
           : undefined,
       signal: controller.signal,
+      // Like the library: never replay credentials to a redirect target.
+      redirect: "manual",
     });
     const text = await response.text();
     let json;
