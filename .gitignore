@@ -88,3 +88,5 @@ build/
 test-results/
 
 graphify-out/
+# Recorded live provider responses (scripts/record-live-responses.mjs)
+live-responses/

@@ -1,0 +1,401 @@
+#!/usr/bin/env node
+/**
+ * Record sanitized raw provider responses, to verify the entries marked
+ * `unverified` in src/drivers/melipayamak-errors.ts and
+ * src/drivers/delivery-status-maps.ts against what the providers really return.
+ *
+ * THIS SENDS REAL SMS AND SPENDS CREDIT. It does nothing without --send.
+ *
+ *   node scripts/record-live-responses.mjs            # print the plan only
+ *   node scripts/record-live-responses.mjs --send     # run it
+ *
+ * Credentials and numbers come from environment variables only:
+ *
+ *   MELIPAYAMAK_USERNAME        required
+ *   MELIPAYAMAK_PASSWORD        password, and/or
+ *   MELIPAYAMAK_API_KEY         ApiKey (sent in the password field; wins if both are set)
+ *   MELIPAYAMAK_TO              your own test mobile number
+ *   MELIPAYAMAK_BODY_ID         an approved pattern code
+ *   MELIPAYAMAK_ARGS            JSON array of the pattern's arguments, e.g. '["1234"]'
+ *   MELIPAYAMAK_URL             default https://rest.payamak-panel.com/api/SendSMS/
+ *   MELIPAYAMAK_BLACKLISTED_TO  optional: a number known to be on the telecom blacklist
+ *   MELIPAYAMAK_STATUS_DELAY_MS optional: wait before the second status lookup (default 20000)
+ *
+ *   SMSIR_API_KEY, SMSIR_MESSAGE_ID   optional: a read-only SMS.ir status lookup
+ *   SMSIR_URL                         default https://api.sms.ir/v1/
+ *
+ * Optional scenarios that carry extra risk are opt-in:
+ *   --include-link             send a link as the first argument ("variables contain a
+ *                              link"); if the provider accepts it, a real SMS goes out
+ *   --include-bad-credentials  one call with a wrong password (repeated failures can get
+ *                              the IP blocked, code 108)
+ *
+ * Output: live-responses/<provider>-<timestamp>.json (git-ignored). The file
+ * holds no credentials, and every phone number is masked. Request URLs with
+ * query strings are never stored.
+ */
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const args = new Set(process.argv.slice(2));
+const SEND = args.has("--send");
+const env = process.env;
+const OUT_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "live-responses",
+);
+const TIMEOUT_MS = 20000;
+
+const maskPhone = (phone) => {
+  const compact = String(phone).replace(/[\s\-()]/g, "");
+  return compact.length < 9
+    ? "***"
+    : `${compact.slice(0, 4)}***${compact.slice(-4)}`;
+};
+
+const PHONE_KEYS = new Set([
+  "to",
+  "mobile",
+  "mobiles",
+  "phone",
+  "recipient",
+  "recipients",
+  "receptor",
+  "msisdn",
+]);
+const PHONE_PATTERN =
+  /(?<![\d.])(?:\+\d{10,14}|00\d{10,13}|(?:98|0)?9\d{9})(?!\d)/g;
+
+/** Everything that must never reach the output file, longest first. */
+const secrets = () =>
+  [
+    [env.MELIPAYAMAK_PASSWORD, "[password]"],
+    [env.MELIPAYAMAK_API_KEY, "[api-key]"],
+    [env.MELIPAYAMAK_USERNAME, "[username]"],
+    [env.SMSIR_API_KEY, "[api-key]"],
+    [env.MELIPAYAMAK_TO, "[to]"],
+    [env.MELIPAYAMAK_BLACKLISTED_TO, "[blacklisted-to]"],
+  ]
+    .filter(([value]) => typeof value === "string" && value.length >= 3)
+    .sort((a, b) => b[0].length - a[0].length);
+
+const sanitizeText = (text) => {
+  let result = String(text);
+  for (const [value, label] of secrets()) {
+    result = result.split(value).join(label);
+  }
+  return result.replace(PHONE_PATTERN, (match) => maskPhone(match));
+};
+
+const sanitize = (value, key) => {
+  if (key !== undefined && PHONE_KEYS.has(String(key).toLowerCase())) {
+    return Array.isArray(value)
+      ? value.map((item) => maskPhone(item))
+      : maskPhone(value);
+  }
+  if (typeof value === "string") return sanitizeText(value);
+  if (Array.isArray(value)) return value.map((item) => sanitize(item));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([childKey, child]) => [
+        childKey,
+        sanitize(child, childKey),
+      ]),
+    );
+  }
+  return value;
+};
+
+const call = async ({ url, method = "POST", form, headers = {} }) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: {
+        Accept: "application/json",
+        ...(form
+          ? { "Content-Type": "application/x-www-form-urlencoded" }
+          : {}),
+        ...headers,
+      },
+      body: form ? new URLSearchParams(form).toString() : undefined,
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return {
+      httpStatus: response.status,
+      contentType: response.headers.get("content-type"),
+      // Kept as text so a recId longer than 2^53 is not rounded by JSON parsing.
+      rawBody: sanitizeText(text.slice(0, 4000)),
+      json: json === undefined ? undefined : sanitize(json),
+      rawValue: json && typeof json === "object" ? json.Value : undefined,
+    };
+  } catch (error) {
+    return { transportError: sanitizeText(`${error.name}: ${error.message}`) };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const melipayamakPlan = () => {
+  const missing = [
+    "MELIPAYAMAK_USERNAME",
+    "MELIPAYAMAK_TO",
+    "MELIPAYAMAK_BODY_ID",
+    "MELIPAYAMAK_ARGS",
+  ].filter((name) => !env[name]);
+  if (!env.MELIPAYAMAK_PASSWORD && !env.MELIPAYAMAK_API_KEY) {
+    missing.push("MELIPAYAMAK_PASSWORD or MELIPAYAMAK_API_KEY");
+  }
+  if (missing.length) return { missing };
+
+  let patternArgs;
+  try {
+    patternArgs = JSON.parse(env.MELIPAYAMAK_ARGS);
+  } catch {
+    patternArgs = undefined;
+  }
+  if (!Array.isArray(patternArgs) || patternArgs.length === 0) {
+    return { missing: ["MELIPAYAMAK_ARGS must be a non-empty JSON array"] };
+  }
+  patternArgs = patternArgs.map(String);
+
+  const scenarios = [
+    {
+      name: "send-valid",
+      expect: "recId (more than 15 digits)",
+      send: {
+        to: env.MELIPAYAMAK_TO,
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: patternArgs,
+      },
+      thenStatus: true,
+    },
+    {
+      name: "status-bogus-recid",
+      expect: "what GetDeliveries2 returns for an unknown recId (docs: 1? -1?)",
+      status: "1000000000000000001",
+    },
+    {
+      name: "send-invalid-number",
+      expect: "invalid mobile number (docs 18, old driver -18)",
+      send: { to: "0912", bodyId: env.MELIPAYAMAK_BODY_ID, args: patternArgs },
+    },
+    {
+      name: "send-unknown-body-id",
+      expect: "invalid/unapproved bodyId (docs -4, old driver 4)",
+      send: { to: env.MELIPAYAMAK_TO, bodyId: "1", args: patternArgs },
+    },
+    {
+      name: "send-wrong-arg-count",
+      expect: "variables do not match the pattern (docs -5, old driver 5)",
+      send: {
+        to: env.MELIPAYAMAK_TO,
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: [...patternArgs, "extra", "extra"],
+      },
+    },
+    {
+      name: "send-two-recipients",
+      expect: "one mobile number per request (docs -2, old driver 2)",
+      send: {
+        to: `${env.MELIPAYAMAK_TO},${env.MELIPAYAMAK_TO}`,
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: patternArgs,
+      },
+    },
+  ];
+
+  if (env.MELIPAYAMAK_BLACKLISTED_TO) {
+    scenarios.push({
+      name: "send-blacklisted-recipient",
+      expect:
+        "blacklisted recipient (docs 35), or a recId if the service line reaches it",
+      send: {
+        to: env.MELIPAYAMAK_BLACKLISTED_TO,
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: patternArgs,
+      },
+      thenStatus: true,
+    });
+  }
+
+  if (args.has("--include-link")) {
+    scenarios.push({
+      name: "send-link-in-variable",
+      expect: "variables contain a link (docs -10)",
+      send: {
+        to: env.MELIPAYAMAK_TO,
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: ["https://example.com/a", ...patternArgs.slice(1)],
+      },
+    });
+  }
+
+  if (args.has("--include-bad-credentials")) {
+    scenarios.push({
+      name: "send-wrong-password",
+      expect: "invalid username or password (0)",
+      send: {
+        to: env.MELIPAYAMAK_TO,
+        bodyId: env.MELIPAYAMAK_BODY_ID,
+        args: patternArgs,
+      },
+      password: "wrong-password-for-recording",
+    });
+  }
+
+  return { scenarios };
+};
+
+const runMelipayamak = async (scenarios) => {
+  const base = (
+    env.MELIPAYAMAK_URL || "https://rest.payamak-panel.com/api/SendSMS/"
+  ).replace(/\/$/, "");
+  const auth = env.MELIPAYAMAK_API_KEY ? "apiKey" : "password";
+  const secret = env.MELIPAYAMAK_API_KEY || env.MELIPAYAMAK_PASSWORD;
+  const records = [];
+
+  const lookup = async (recId) =>
+    call({
+      url: `${base}/GetDeliveries2`,
+      form: { username: env.MELIPAYAMAK_USERNAME, password: secret, recId },
+    });
+
+  for (const scenario of scenarios) {
+    const record = {
+      scenario: scenario.name,
+      expect: scenario.expect,
+      auth: scenario.password ? "wrong password" : auth,
+      at: new Date().toISOString(),
+    };
+
+    if (scenario.send) {
+      record.endpoint = "BaseServiceNumber";
+      record.request = {
+        to: scenario.send.to.split(",").map(maskPhone).join(","),
+        bodyId: scenario.send.bodyId,
+        argCount: scenario.send.args.length,
+      };
+      const result = await call({
+        url: `${base}/BaseServiceNumber`,
+        form: {
+          username: env.MELIPAYAMAK_USERNAME,
+          password: scenario.password || secret,
+          text: scenario.send.args.join(";"),
+          to: scenario.send.to,
+          bodyId: scenario.send.bodyId,
+        },
+      });
+      const { rawValue, ...response } = result;
+      record.response = response;
+
+      const recId =
+        typeof rawValue === "string" && /^\d{16,}$/.test(rawValue)
+          ? rawValue
+          : undefined;
+      if (scenario.thenStatus && recId) {
+        const delay = Number(env.MELIPAYAMAK_STATUS_DELAY_MS) || 20000;
+        const first = await lookup(recId);
+        await sleep(delay);
+        const second = await lookup(recId);
+        record.statusLookups = [
+          {
+            endpoint: "GetDeliveries2",
+            afterMs: 0,
+            response: { ...first, rawValue: undefined },
+          },
+          {
+            endpoint: "GetDeliveries2",
+            afterMs: delay,
+            response: { ...second, rawValue: undefined },
+          },
+        ];
+      }
+    } else if (scenario.status) {
+      record.endpoint = "GetDeliveries2";
+      record.request = { recId: scenario.status };
+      const { rawValue: _ignored, ...response } = await lookup(scenario.status);
+      record.response = response;
+    }
+
+    records.push(record);
+    console.log(`melipayamak ${scenario.name}: recorded`);
+    await sleep(1500);
+  }
+
+  return records;
+};
+
+const runSmsIr = async () => {
+  const base = (env.SMSIR_URL || "https://api.sms.ir/v1/").replace(/\/$/, "");
+  const { rawValue: _ignored, ...response } = await call({
+    url: `${base}/send/${encodeURIComponent(env.SMSIR_MESSAGE_ID)}`,
+    method: "GET",
+    headers: { "X-API-KEY": env.SMSIR_API_KEY },
+  });
+  console.log("smsir status-lookup: recorded");
+  return [
+    {
+      scenario: "status-lookup",
+      expect: "data.deliveryState for a known message (mapping is unverified)",
+      endpoint: "send/{messageId}",
+      at: new Date().toISOString(),
+      response,
+    },
+  ];
+};
+
+const write = async (provider, records) => {
+  await mkdir(OUT_DIR, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const file = join(OUT_DIR, `${provider}-${stamp}.json`);
+  // Final pass over the whole document, in case anything slipped through.
+  const body = sanitizeText(JSON.stringify({ provider, records }, null, 2));
+  await writeFile(file, `${body}\n`, { mode: 0o600 });
+  console.log(`wrote ${file}`);
+};
+
+const main = async () => {
+  const plan = melipayamakPlan();
+  const smsir = Boolean(env.SMSIR_API_KEY && env.SMSIR_MESSAGE_ID);
+
+  if (plan.missing) {
+    console.log(`Melipayamak: skipped, missing ${plan.missing.join(", ")}`);
+  } else {
+    console.log("Melipayamak scenarios:");
+    plan.scenarios.forEach((scenario) =>
+      console.log(`  - ${scenario.name}: expects ${scenario.expect}`),
+    );
+  }
+  console.log(
+    `SMS.ir status lookup: ${smsir ? "planned" : "skipped (SMSIR_API_KEY, SMSIR_MESSAGE_ID)"}`,
+  );
+
+  if (!SEND) {
+    console.log(
+      "\nDry run: nothing was sent. Re-run with --send to send REAL SMS and record responses.",
+    );
+    return;
+  }
+
+  if (plan.scenarios)
+    await write("melipayamak", await runMelipayamak(plan.scenarios));
+  if (smsir) await write("smsir", await runSmsIr());
+};
+
+main().catch((error) => {
+  console.error(sanitizeText(`${error.name}: ${error.message}`));
+  process.exitCode = 1;
+});
