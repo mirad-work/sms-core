@@ -21,8 +21,12 @@ const s = (
  * unverified: the documented delivery codes are below, but the REST
  * `GetDeliveries2` page also lists return value 1 as "recId not found" and 10
  * as "internal error", which collides with 1 = delivered. Every entry stays
- * `unverified` until a live lookup of a real recId is recorded. Negative, null
- * and unlisted values map to UNKNOWN.
+ * `unverified` until it is seen live. Negative, null and unlisted values map to
+ * UNKNOWN.
+ *
+ * Live 2026-12-14, three real sends that reached the handset: `8` right after
+ * the send, `1` about 30 s later, for the form body (`recId`) and the JSON body
+ * (`recID`) alike. `8` and `1` are verified; the rest are not.
  *
  * Live 2026-12-14: an unknown recId returns `Value` "-2" with `RetStatus` 35
  * ("InvalidData"), for both the form body with `recId` and the JSON body with
@@ -31,11 +35,11 @@ const s = (
  */
 export const MELIPAYAMAK_DELIVERY_STATUSES: StatusMap = Object.freeze({
   "0": s("PENDING", "Sent to the operator", true),
-  "1": s("DELIVERED", "Delivered to the handset", true),
+  "1": s("DELIVERED", "Delivered to the handset"),
   "2": s("UNDELIVERED", "Not delivered to the handset", true),
   "3": s("UNDELIVERED", "Operator error", true),
   "5": s("UNKNOWN", "Unknown delivery status", true),
-  "8": s("PENDING", "Reached the operator", true),
+  "8": s("PENDING", "Reached the operator"),
   "16": s("UNDELIVERED", "Did not reach the operator", true),
   "100": s("UNKNOWN", "Unknown error while processing the lookup", true),
 });

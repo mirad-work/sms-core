@@ -51,7 +51,7 @@ interface Spec {
   make: (_http: IHttpClient, _options?: ISmsDriverOptions) => ISmsDriver;
   tokens: Record<string, unknown> | unknown[];
   accepted: unknown;
-  credit?: { body: unknown; value: number; unit: string };
+  credit?: { body: unknown; value: number; unit: string; verified?: boolean };
   sentNumber: (_http: jest.Mocked<IHttpClient>) => string | null;
 }
 
@@ -75,6 +75,7 @@ const specs: Spec[] = [
       body: { Value: "1520.5", RetStatus: 1, StrRetStatus: "Ok" },
       value: 1520.5,
       unit: "SMS",
+      verified: true,
     },
     sentNumber: (http) =>
       (http.request.mock.calls[0][0].data as URLSearchParams).get("to"),
@@ -416,13 +417,13 @@ describe.each(specs)("$name driver as a port adapter", (spec) => {
         supported: true,
         value: spec.credit!.value,
         unit: spec.credit!.unit,
-        unverified: true,
       });
+      expect(credit.unverified).toBe(spec.credit!.verified ? undefined : true);
       expect(Date.parse(credit.observedAt)).toBeGreaterThanOrEqual(before);
       expect(spec.make(http).capabilities!.credit).toMatchObject({
         supported: true,
         unit: spec.credit!.unit,
-        verified: false,
+        verified: spec.credit!.verified === true,
       });
       const call = http[creditMethod].mock.calls[0];
       const config = (creditMethod === "request" ? call[0] : call[1]) as {

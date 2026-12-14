@@ -21,8 +21,9 @@ See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking chan
   (`sms/status`, batched up to 500 ids), SMS.ir (`GET send/{messageId}`) and the mock driver.
   IPPanel reports `supported: false`. Lookups never throw for provider or transport failures.
 - **Credit**: `getCredit()` returning `{ value, unit, observedAt }` for Melipayamak (`GetCredit`),
-  Kavenegar (`account/info`), SMS.ir (`credit`) and the mock driver. Unverified against live
-  responses.
+  Kavenegar (`account/info`), SMS.ir (`credit`) and the mock driver. Melipayamak's value (a decimal
+  SMS count) and its delivery codes `8` (reached the operator) and `1` (delivered) are verified
+  against real sends; the other lookups are unverified.
 - **Client references**: `inquireByClientReference(ref)`, which reports `supported: false` on every
   built-in driver because none of the provider operations used has a reliable client reference.
 - **Capabilities**: `SMS_DRIVER_CAPABILITIES`, `getDriverCapabilities()`, `driver.capabilities` and

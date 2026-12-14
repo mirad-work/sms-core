@@ -30,7 +30,8 @@ export const SMS_DRIVER_CAPABILITIES: Readonly<
       textSend: false,
       note: "BaseServiceNumber takes no client reference.",
     },
-    credit: { supported: true, unit: "SMS", verified: false },
+    // Live 2026-12-14: a decimal SMS count; one pattern message cost 0.99.
+    credit: { supported: true, unit: "SMS", verified: true },
     phoneFormat: "national",
     tokens: {
       style: "positional",

@@ -259,7 +259,7 @@ describe("capabilities", () => {
       statusMappingVerified: false,
       statusRetentionHours: "unknown",
       clientReference: { patternSend: false, textSend: false },
-      credit: { supported: true, unit: "SMS", verified: false },
+      credit: { supported: true, unit: "SMS", verified: true },
       phoneFormat: "national",
       tokens: { style: "positional", preferredForm: "array", separator: ";" },
     });

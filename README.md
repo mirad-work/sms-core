@@ -58,6 +58,8 @@ number, or a value the provider cannot carry rejects the message **before** any 
 
 ```typescript
 // Melipayamak: an ordered array. Values must not contain ';' (the wire separator).
+// The provider does not reject extra values (it drops them), so send exactly as many as the
+// approved pattern has variables: the library cannot know that number.
 await sms.verify({ to: "09120000000", template: "496378", tokens: ["Sara", 1500, "HS-1001"] });
 
 // Kavenegar: named slots. token/token2/token3 allow no whitespace,
@@ -267,8 +269,9 @@ const credit = await sms.getCredit(); // or driver.getCredit({ signal })
 | IPPanel     | not supported        |       |
 | Mock        | `IMockConfig.credit` | `SMS` |
 
-The three real lookups are implemented from the providers' documentation and are flagged
-`unverified` until checked live. A failed lookup returns `supported: true` with `error` and no
+The Kavenegar and SMS.ir lookups are implemented from the providers' documentation and are flagged
+`unverified` until checked live. The Melipayamak value is verified: a decimal count of SMS, from
+which one pattern message took 0.99. A failed lookup returns `supported: true` with `error` and no
 `value`.
 
 `inquireByClientReference(ref)` exists on every driver, but no provider operation used by this
@@ -311,7 +314,7 @@ SMS_DRIVER_CAPABILITIES[DriverType.KAVENEGAR];
 | `statusRetentionHours`        | `"unknown"`  | 48          | `"unknown"` | `"unknown"` | `"unknown"` |
 | `clientReference.patternSend` | no           | no          | no          | no          | no          |
 | `credit.supported` (unit)     | yes (`SMS`)  | yes (`IRR`) | yes (`SMS`) | no          | yes (`SMS`) |
-| `credit.verified`             | no           | no          | no          | no          | yes         |
+| `credit.verified`             | yes          | no          | no          | no          | yes         |
 | `phoneFormat`                 | `national`   | `national`  | `national`  | `as-given`  | `as-given`  |
 | `tokens.style`                | `positional` | `slots`     | `named`     | `named`     | `named`     |
 | `tokens.separator`            | `;`          |             |             |             |             |

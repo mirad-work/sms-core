@@ -408,7 +408,8 @@ describe("Melipayamak delivery status", () => {
       status: expected,
       supported: true,
       providerCode: code,
-      unverified: true,
+      // 1 and 8 were seen live on real sends that reached the handset.
+      unverified: code !== "1" && code !== "8",
     });
     expect(result.error).toBeUndefined();
   });
