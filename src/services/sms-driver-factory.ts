@@ -227,7 +227,7 @@ export class SmsDriverFactory {
   }
 
   /**
-   * Validate Melipayamak driver configuration (username/password REST API)
+   * Validate Melipayamak driver configuration (username plus password or ApiKey)
    */
   private validateMelipayamakDriverConfig(driverConfig: unknown): void {
     if (!driverConfig || typeof driverConfig !== "object") {
@@ -250,9 +250,15 @@ export class SmsDriverFactory {
       );
     }
 
-    if (!config.password || typeof config.password !== "string") {
+    const hasSecret = (value: unknown): boolean =>
+      typeof value === "string" && value !== "";
+    if (
+      (config.password !== undefined && typeof config.password !== "string") ||
+      (config.apiKey !== undefined && typeof config.apiKey !== "string") ||
+      (!hasSecret(config.password) && !hasSecret(config.apiKey))
+    ) {
       throw new ConfigurationException(
-        "Driver 'melipayamak' requires a valid password",
+        "Driver 'melipayamak' requires a valid password or apiKey",
       );
     }
   }

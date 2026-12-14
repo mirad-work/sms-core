@@ -5,7 +5,7 @@
  */
 
 // Main service class
-export { SmsService } from "./services/sms-service";
+export { SmsService, resolveCertainty } from "./services/sms-service";
 
 // Driver factory
 export { SmsDriverFactory } from "./services/sms-driver-factory";
@@ -31,6 +31,16 @@ export {
   SmsFailureKind,
   SmsSubmissionStatus,
 } from "./interfaces/sms-fallback.interface";
+
+export {
+  ISmsDriverCapabilities,
+  ISmsStatusResult,
+  ISmsTokenRules,
+  ISmsTokenSlot,
+  SmsCertainty,
+  SmsDeliveryStatus,
+  SmsRejectionCategory,
+} from "./interfaces/sms-outcome.interface";
 
 export {
   ISmsConfig,
@@ -68,8 +78,32 @@ export {
   SmsTransportException,
 } from "./exceptions/sms-exceptions";
 
+// Phone-number redaction helpers
+export { maskPhone, redactPhones, redactLogData } from "./utils/phone-mask";
+
+// Capabilities, pattern-argument rules and provider code tables
+export {
+  SMS_DRIVER_CAPABILITIES,
+  getDriverCapabilities,
+} from "./drivers/capabilities";
+export {
+  IPatternTokenValidation,
+  validatePatternTokens,
+} from "./drivers/pattern-tokens";
+export {
+  IMelipayamakErrorEntry,
+  MELIPAYAMAK_SEND_ERRORS,
+  lookupMelipayamakSendError,
+} from "./drivers/melipayamak-errors";
+export {
+  IProviderStatusEntry,
+  KAVENEGAR_DELIVERY_STATUSES,
+  MELIPAYAMAK_DELIVERY_STATUSES,
+  SMSIR_DELIVERY_STATUSES,
+} from "./drivers/delivery-status-maps";
+
 // Drivers
-export { BaseSmsDriver } from "./drivers/base-driver";
+export { BaseSmsDriver, ISmsErrorDetails } from "./drivers/base-driver";
 export { KavenegarDriver } from "./drivers/kavenegar-driver";
 export { SmsIrDriver } from "./drivers/smsir-driver";
 export { MelipayamakDriver } from "./drivers/melipayamak-driver";
@@ -104,7 +138,8 @@ export const createSmsIrSmsService = (options: {
 
 export const createMelipayamakSmsService = (options: {
   username: string;
-  password: string;
+  password?: string;
+  apiKey?: string;
   url?: string;
 }): SmsService =>
   new SmsService(SmsConfigManager.createMelipayamakConfig(options));

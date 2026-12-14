@@ -3,6 +3,9 @@ import { ISmsMessage, ISmsResponse } from "../interfaces/sms-driver.interface";
 import { IIppanelConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
 import { HttpException } from "../exceptions/sms-exceptions";
+import { DriverType } from "../types/driver-types";
+import { maskPhone } from "../utils/phone-mask";
+import { buildNamedParameters, ippanelLegacyName } from "./pattern-tokens";
 
 /**
  * IPPanel API response structures
@@ -37,6 +40,7 @@ interface IppanelVerifyPayload {
  * Implements the Iranian IPPanel SMS API
  */
 export class IppanelDriver extends BaseSmsDriver {
+  protected readonly driverType = DriverType.IPPANEL;
   private readonly ippanelConfig: IIppanelConfig;
 
   constructor(config: IIppanelConfig, httpClient: IHttpClient) {
@@ -61,28 +65,15 @@ export class IppanelDriver extends BaseSmsDriver {
    * Send a template-based SMS message (OTP/verification)
    */
   async verify(message: ISmsMessage): Promise<ISmsResponse> {
-    this.validateMessage(message);
-
-    if (!message.template) {
-      return this.createErrorResponse(
-        "Template is required for verify operation",
-        "MISSING_TEMPLATE",
-      );
-    }
-
-    if (!message.tokens) {
-      return this.createErrorResponse(
-        "Tokens are required for verify operation",
-        "MISSING_TOKENS",
-      );
-    }
-
     try {
+      this.validateMessage(message);
+      this.requirePattern(message);
+
       const url = this.buildUrl("api/v1/sms/pattern/normal/send");
       const payload = this.buildVerifyPayload(message);
 
       this.log("info", "Sending verification SMS via IPPanel", {
-        to: message.to,
+        to: maskPhone(message.to),
         template: message.template,
       });
 
@@ -94,9 +85,14 @@ export class IppanelDriver extends BaseSmsDriver {
 
       return this.processIppanelResponse(response.data);
     } catch (error) {
-      // Check if it's an HttpException with response data that might be IPPanel response
-      if (error instanceof HttpException && error._originalError) {
-        // Try to parse the original error as IPPanel response
+      // A 4xx with an IPPanel envelope is a definite provider answer. A 5xx
+      // may come from a gateway after the request was forwarded: stay UNKNOWN.
+      if (
+        error instanceof HttpException &&
+        error._status &&
+        error._status < 500 &&
+        error._originalError
+      ) {
         const responseData = error._originalError as unknown;
         if (
           responseData &&
@@ -115,31 +111,15 @@ export class IppanelDriver extends BaseSmsDriver {
   }
 
   /**
-   * Build payload for verify/OTP requests
+   * Build payload for pattern requests
    */
   private buildVerifyPayload(message: ISmsMessage): IppanelVerifyPayload {
     const variable: Record<string, string> = {};
-
-    // Handle different token formats
-    if (Array.isArray(message.tokens)) {
-      // Positional tokens - convert to named variables
-      const tokens = message.tokens as unknown[];
-      tokens.forEach((token, index) => {
-        if (token !== undefined) {
-          // Use common variable names based on position
-          const varName = index === 0 ? "name" : `var${index + 1}`;
-          variable[varName] = String(token);
-        }
-      });
-    } else {
-      // Named tokens - use as is
-      const tokens = message.tokens as Record<string, unknown>;
-      Object.entries(tokens).forEach(([name, value]) => {
-        if (value !== undefined) {
-          variable[name] = String(value);
-        }
-      });
-    }
+    buildNamedParameters(message.tokens, ippanelLegacyName).forEach(
+      ({ name, value }) => {
+        variable[name] = value;
+      },
+    );
 
     // Use sender from message or fallback to config lineNumber
     const sender = message.from || this.ippanelConfig.lineNumber;
@@ -158,9 +138,22 @@ export class IppanelDriver extends BaseSmsDriver {
   private processIppanelResponse(response: IppanelApiResponse): ISmsResponse {
     // IPPanel returns 200 status code for successful requests
     // Check the response status field for business logic status
+    if (
+      !response ||
+      typeof response !== "object" ||
+      typeof response.code !== "number"
+    ) {
+      return this.createUnparseableResponse(response);
+    }
+
     if (response.code === 200) {
-      const messageId = response.data?.messageId as string | undefined;
-      return this.createSuccessResponse(response, messageId);
+      const messageId = response.data?.messageId as unknown;
+      return this.createSuccessResponse(
+        response,
+        messageId === undefined || messageId === null
+          ? undefined
+          : String(messageId),
+      );
     } else {
       // Handle different error formats
       let errorMessage = "Unknown error";
@@ -188,10 +181,17 @@ export class IppanelDriver extends BaseSmsDriver {
         errorMessage = response.status;
       }
 
+      const code = response.code;
       return this.createErrorResponse(
         errorMessage,
-        `IPPANEL_${response.code}`,
+        `IPPANEL_${code}`,
         response,
+        "provider_rejection",
+        code >= 500 ? "unknown" : "rejected",
+        {
+          rejection: code === 401 || code === 403 ? "ACCOUNT" : "OTHER",
+          providerCode: String(code),
+        },
       );
     }
   }

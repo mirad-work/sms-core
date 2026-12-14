@@ -163,7 +163,25 @@ describe("provider protocol contracts", () => {
     );
   });
 
-  it("treats an HTTP response as a confirmed rejection", async () => {
+  it("treats an HTTP 4xx response as a confirmed rejection", async () => {
+    const http = client();
+    http.post.mockRejectedValue(new HttpException("HTTP 400", 400, "nope"));
+    const provider = new SmsIrDriver(
+      { url: "https://api.sms.ir/v1/", apiKey: "secret" },
+      http,
+    );
+
+    await expect(provider.verify(message)).resolves.toMatchObject({
+      success: false,
+      submissionStatus: "rejected",
+      certainty: "REJECTED",
+      rejection: "OTHER",
+      failureKind: "http",
+      errorCode: "HTTP_400",
+    });
+  });
+
+  it("treats an HTTP 5xx response as an unknown outcome", async () => {
     const http = client();
     http.post.mockRejectedValue(
       new HttpException("HTTP 503", 503, { code: 503 }),
@@ -173,12 +191,16 @@ describe("provider protocol contracts", () => {
       http,
     );
 
-    await expect(provider.verify(message)).resolves.toMatchObject({
+    const result = await provider.verify(message);
+
+    expect(result).toMatchObject({
       success: false,
-      submissionStatus: "rejected",
+      submissionStatus: "unknown",
+      certainty: "UNKNOWN",
       failureKind: "http",
       errorCode: "HTTP_503",
     });
+    expect(result.rejection).toBeUndefined();
   });
 
   it.each(["timeout", "network"] as const)(

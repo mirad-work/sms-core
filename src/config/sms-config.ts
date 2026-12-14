@@ -53,6 +53,9 @@ export class SmsConfigManager {
       fallback: {
         enabled: process.env.SMS_FALLBACK_ENABLED === "true",
         order: this.parseDriverOrder(process.env.SMS_FALLBACK_ORDER),
+        ...(process.env.SMS_FALLBACK_DISABLED === "true"
+          ? { disabled: true }
+          : {}),
       },
       drivers: {},
     };
@@ -87,10 +90,12 @@ export class SmsConfigManager {
           process.env.SMS_MELIPAYAMAK_URL ||
           "https://rest.payamak-panel.com/api/SendSMS/",
         username: process.env.SMS_MELIPAYAMAK_USERNAME || "",
-        password:
-          process.env.SMS_MELIPAYAMAK_PASSWORD ||
-          process.env.SMS_MELIPAYAMAK_API_KEY ||
-          "",
+        ...(process.env.SMS_MELIPAYAMAK_PASSWORD
+          ? { password: process.env.SMS_MELIPAYAMAK_PASSWORD }
+          : {}),
+        ...(process.env.SMS_MELIPAYAMAK_API_KEY
+          ? { apiKey: process.env.SMS_MELIPAYAMAK_API_KEY }
+          : {}),
       };
     }
 
@@ -221,7 +226,8 @@ export class SmsConfigManager {
    */
   static createMelipayamakConfig(options: {
     username: string;
-    password: string;
+    password?: string;
+    apiKey?: string;
     url?: string;
   }): ISmsConfig {
     return {
@@ -231,7 +237,8 @@ export class SmsConfigManager {
         melipayamak: {
           url: options.url || "https://rest.payamak-panel.com/api/SendSMS/",
           username: options.username,
-          password: options.password,
+          ...(options.password ? { password: options.password } : {}),
+          ...(options.apiKey ? { apiKey: options.apiKey } : {}),
         },
       },
     };
@@ -335,14 +342,15 @@ export class SmsConfigManager {
             url?: string;
             username?: string;
             password?: string;
+            apiKey?: string;
           };
           if (
             !melipayamakConfig.url ||
             !melipayamakConfig.username ||
-            !melipayamakConfig.password
+            (!melipayamakConfig.password && !melipayamakConfig.apiKey)
           ) {
             throw new ConfigurationException(
-              "Driver 'melipayamak' requires url, username, and password",
+              "Driver 'melipayamak' requires url, username, and password or apiKey",
             );
           }
           break;
@@ -368,6 +376,8 @@ export class SmsConfigManager {
 # SMS Service Configuration
 SMS_DEFAULT_DRIVER=kavenegar
 SMS_TIMEOUT=10000
+# Hard switch: never fall back inside one call (the caller does its own fallback)
+SMS_FALLBACK_DISABLED=false
 
 # Kavenegar Configuration
 SMS_KAVENEGAR_URL=https://api.kavenegar.com/v1/
@@ -382,7 +392,9 @@ SMS_SMSIR_LINE_NUMBER=your-line-number
 # Melipayamak Configuration
 SMS_MELIPAYAMAK_URL=https://rest.payamak-panel.com/api/SendSMS/
 SMS_MELIPAYAMAK_USERNAME=your-melipayamak-username
-SMS_MELIPAYAMAK_PASSWORD=your-melipayamak-password-or-api-key
+# Set the password, or the web-service ApiKey (sent in place of the password)
+SMS_MELIPAYAMAK_PASSWORD=your-melipayamak-password
+SMS_MELIPAYAMAK_API_KEY=your-melipayamak-api-key
 
 # IPPanel Configuration
 SMS_IPPANEL_URL=https://api2.ippanel.com/

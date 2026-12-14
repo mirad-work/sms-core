@@ -9,6 +9,33 @@ import {
   SmsException,
 } from "../exceptions/sms-exceptions";
 import { ISmsProviderAttempt } from "../interfaces/sms-fallback.interface";
+import {
+  ISmsDriverCapabilities,
+  ISmsStatusResult,
+  SmsCertainty,
+} from "../interfaces/sms-outcome.interface";
+import { SMS_DRIVER_CAPABILITIES } from "../drivers/capabilities";
+
+/**
+ * Certainty of a response, derived from the legacy fields when a custom driver
+ * does not set `certainty`. Anything that is not a clear acceptance or a clear
+ * rejection is UNKNOWN.
+ */
+export function resolveCertainty(response: ISmsResponse): SmsCertainty {
+  if (response.certainty) return response.certainty;
+  if (response.success) return "ACCEPTED";
+  return response.submissionStatus === "rejected" ? "REJECTED" : "UNKNOWN";
+}
+
+function withCertainty(response: ISmsResponse): ISmsResponse {
+  const certainty = resolveCertainty(response);
+  const result: ISmsResponse = { ...response, certainty };
+  if (certainty === "REJECTED" && !result.rejection) {
+    result.rejection =
+      response.failureKind === "recipient" ? "RECIPIENT" : "OTHER";
+  }
+  return result;
+}
 
 /**
  * Main SMS service class - provides a high-level interface for SMS operations
@@ -43,8 +70,11 @@ export class SmsService {
     }
 
     const requestId = message.requestId || randomUUID();
+    // `fallback.disabled` is a hard switch: a per-message flag cannot undo it.
     const fallbackEnabled =
-      message.fallback ?? this.config.fallback?.enabled ?? false;
+      this.config.fallback?.disabled === true
+        ? false
+        : (message.fallback ?? this.config.fallback?.enabled ?? false);
 
     if (!fallbackEnabled) {
       const driverType = message.driver || this.config.defaultDriver;
@@ -52,13 +82,66 @@ export class SmsService {
         const response = await this.driverFactory
           .createDriver(driverType)
           .verify(this.applyProviderOverride(message, driverType, requestId));
-        return { ...response, requestId, driver: driverType };
+        return withCertainty({ ...response, requestId, driver: driverType });
       } catch (error) {
         throw this.handleError(error, "Send verification SMS");
       }
     }
 
     return this.verifyWithFallback(message, requestId);
+  }
+
+  /**
+   * Look up the delivery status of an accepted message on the given (or
+   * default) driver. Provider and transport failures come back as
+   * `status: "UNKNOWN"` with `error`; a driver without status support returns
+   * `supported: false`.
+   */
+  async getStatus(
+    messageId: string,
+    driver?: DriverType,
+  ): Promise<ISmsStatusResult> {
+    const [result] = await this.getStatuses([messageId], driver);
+    return result;
+  }
+
+  /** Batch form of `getStatus`; results are in the order of `messageIds`. */
+  async getStatuses(
+    messageIds: readonly string[],
+    driver?: DriverType,
+  ): Promise<ISmsStatusResult[]> {
+    const driverType = driver || this.config.defaultDriver;
+    let instance;
+    try {
+      instance = this.driverFactory.createDriver(driverType);
+    } catch (error) {
+      throw this.handleError(error, "Get SMS delivery status");
+    }
+
+    let results: ISmsStatusResult[];
+    if (instance.getStatuses) {
+      results = await instance.getStatuses(messageIds);
+    } else if (instance.getStatus) {
+      results = [];
+      for (const messageId of messageIds) {
+        results.push(await instance.getStatus(messageId));
+      }
+    } else {
+      results = messageIds.map((messageId) => ({
+        messageId: String(messageId),
+        status: "UNKNOWN" as const,
+        supported: false,
+        error: "This driver does not support delivery status lookups",
+        errorCode: "STATUS_NOT_SUPPORTED",
+      }));
+    }
+
+    return results.map((result) => ({ ...result, driver: driverType }));
+  }
+
+  /** Capability flags for the given (or default) driver; needs no credentials. */
+  getCapabilities(driver?: DriverType): ISmsDriverCapabilities {
+    return SMS_DRIVER_CAPABILITIES[driver || this.config.defaultDriver];
   }
 
   /**
@@ -88,7 +171,7 @@ export class SmsService {
   createVerificationMessage(
     to: string,
     template: string,
-    tokens: Record<string, unknown> | unknown[],
+    tokens: Record<string, unknown> | readonly unknown[],
     options: {
       driver?: DriverType;
       fallback?: boolean;
@@ -187,10 +270,14 @@ export class SmsService {
         response = this.responseFromThrownError(error);
       }
 
+      response = withCertainty(response);
       lastResponse = response;
-      const submissionStatus = response.success
-        ? "accepted"
-        : response.submissionStatus || "unknown";
+      const submissionStatus =
+        response.certainty === "ACCEPTED"
+          ? "accepted"
+          : response.certainty === "REJECTED"
+            ? "rejected"
+            : "unknown";
       await this.recordAttempt(attempts, {
         requestId,
         driver: driverType,
@@ -201,11 +288,13 @@ export class SmsService {
         error: response.error,
         errorCode: response.errorCode,
         failureKind: response.failureKind,
+        rejection: response.rejection,
       });
 
-      if (response.success) {
+      if (submissionStatus === "accepted") {
         return {
           ...response,
+          success: true,
           requestId,
           driver: driverType,
           submissionStatus: "accepted",
@@ -213,16 +302,20 @@ export class SmsService {
         };
       }
 
-      // Unknown submission state or an invalid recipient is terminal. Retrying
-      // could duplicate a message or cannot succeed for this recipient.
+      // Only a definite rejection that is not the recipient's fault may move
+      // on to the next driver. After an UNKNOWN outcome another attempt could
+      // duplicate the message; a recipient problem cannot be fixed elsewhere.
       if (
         submissionStatus === "unknown" ||
+        response.rejection === "RECIPIENT" ||
         response.failureKind === "recipient"
       ) {
         return {
           ...response,
+          success: false,
           requestId,
           driver: driverType,
+          submissionStatus,
           errorCode:
             submissionStatus === "unknown"
               ? "SUBMISSION_OUTCOME_UNKNOWN"
@@ -237,6 +330,9 @@ export class SmsService {
       requestId,
       driver: lastDriver,
       submissionStatus: "rejected",
+      certainty: "REJECTED",
+      rejection: lastResponse?.rejection || "OTHER",
+      providerCode: lastResponse?.providerCode,
       failureKind: lastResponse?.failureKind || "configuration",
       error: "All configured SMS drivers rejected or skipped the submission",
       errorCode: "ALL_DRIVERS_FAILED",
@@ -310,6 +406,7 @@ export class SmsService {
         success: false,
         submissionStatus: "rejected",
         failureKind: "validation",
+        rejection: error.rejection,
         error: error.message,
         errorCode: error._code || "MESSAGE_VALIDATION_FAILED",
       };

@@ -1,5 +1,6 @@
 import { DriverType } from "../types/driver-types";
 import { ISmsFallbackConfig } from "./sms-fallback.interface";
+import { SmsDeliveryStatus } from "./sms-outcome.interface";
 
 /**
  * Kavenegar provider configuration
@@ -25,7 +26,13 @@ export interface ISmsIrConfig {
 export interface IMelipayamakConfig {
   url: string;
   username: string;
-  password: string;
+  /** Panel password. Optional when `apiKey` is set. */
+  password?: string;
+  /**
+   * Web-service ApiKey. When set it is sent in place of the password (the
+   * provider's error 110 demands this); `username` is still required.
+   */
+  apiKey?: string;
 }
 
 /**
@@ -44,6 +51,8 @@ export interface IMockConfig {
   shouldFail?: boolean;
   delay?: number;
   failureMode?: "rejected" | "timeout" | "network" | "unexpected";
+  /** Delivery status reported by `getStatus()` for sent messages. Default `DELIVERED`. */
+  deliveryStatus?: SmsDeliveryStatus;
 }
 
 /**

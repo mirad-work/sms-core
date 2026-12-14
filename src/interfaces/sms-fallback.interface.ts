@@ -1,4 +1,5 @@
 import { DriverType } from "../types/driver-types";
+import { SmsRejectionCategory } from "./sms-outcome.interface";
 
 export type SmsSubmissionStatus = "accepted" | "rejected" | "unknown";
 
@@ -10,6 +11,7 @@ export type SmsFailureKind =
   | "configuration"
   | "validation"
   | "recipient"
+  | "unparseable"
   | "unexpected";
 
 export type SmsAttemptOutcome = SmsSubmissionStatus | "skipped";
@@ -25,6 +27,8 @@ export interface ISmsProviderAttempt {
   error?: string;
   errorCode?: string;
   failureKind?: SmsFailureKind;
+  /** Rejection category, when the attempt was a definite rejection. */
+  rejection?: SmsRejectionCategory;
 }
 
 export interface ISmsFallbackResolverContext {
@@ -46,6 +50,11 @@ export type ISmsFallbackObserver = (
 export interface ISmsFallbackConfig {
   /** Fallback is opt-in and disabled unless this is explicitly true. */
   enabled?: boolean;
+  /**
+   * Hard switch: when true, in-call fallback never runs, not even for a message
+   * that sets `fallback: true`. Use it when the caller does its own fallback.
+   */
+  disabled?: boolean;
   /** Drivers tried after the requested/default driver, in priority order. */
   order?: DriverType[];
   /** Optional external policy hook, suitable for database-driven ordering. */
@@ -56,6 +65,6 @@ export interface ISmsFallbackConfig {
 
 export interface ISmsProviderMessageOverride {
   template?: string;
-  tokens?: Record<string, unknown> | unknown[];
+  tokens?: Record<string, unknown> | readonly unknown[];
   from?: string;
 }

@@ -2,46 +2,53 @@ import { BaseSmsDriver } from "./base-driver";
 import { ISmsMessage, ISmsResponse } from "../interfaces/sms-driver.interface";
 import { IKavenegarConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
+import {
+  ISmsStatusResult,
+  SmsRejectionCategory,
+} from "../interfaces/sms-outcome.interface";
+import { HttpException } from "../exceptions/sms-exceptions";
+import { DriverType } from "../types/driver-types";
 import { buildUrlWithParams } from "../utils/url-utils";
+import { maskPhone } from "../utils/phone-mask";
+import { KAVENEGAR_DELIVERY_STATUSES } from "./delivery-status-maps";
+import { buildKavenegarTokens } from "./pattern-tokens";
 
 /**
  * Kavenegar SMS API response structures
  */
 interface KavenegarApiResponse {
-  return: {
-    status: number;
-    message: string;
+  return?: {
+    status?: number;
+    message?: string;
   };
   entries?: Array<{
-    messageid: number;
-    message: string;
-    status: number;
-    statustext: string;
-    sender: string;
-    receptor: string;
-    date: number;
-    cost: number;
-  }>;
+    messageid?: number | string;
+    status?: number;
+    statustext?: string;
+  }> | null;
 }
 
-/**
- * Kavenegar verification payload structure
- */
-interface KavenegarVerifyPayload extends Record<string, unknown> {
-  receptor: string;
-  template: string;
-  token?: string;
-  token2?: string;
-  token3?: string;
-  token10?: string;
-  token20?: string;
-}
+/** Kavenegar `return.status` codes with a known rejection category. */
+const KAVENEGAR_REJECTIONS: Readonly<Record<string, SmsRejectionCategory>> = {
+  "401": "ACCOUNT", // account disabled
+  "403": "ACCOUNT", // invalid API key
+  "407": "ACCOUNT", // IP/access restriction
+  "411": "RECIPIENT", // invalid receptor
+  "418": "CREDIT", // insufficient credit
+  "422": "PATTERN", // unsupported character in data
+  "424": "PATTERN", // template not found or not approved
+  "426": "ACCOUNT", // advanced service required
+  "428": "PATTERN", // token not usable for a voice call
+  "431": "PATTERN", // invalid token structure
+  "432": "PATTERN", // token parameter not found in template
+};
 
 /**
  * Kavenegar SMS driver implementation
  * Implements the Iranian Kavenegar SMS API
  */
 export class KavenegarDriver extends BaseSmsDriver {
+  protected readonly driverType = DriverType.KAVENEGAR;
   private readonly kavenegarConfig: IKavenegarConfig;
 
   constructor(config: IKavenegarConfig, httpClient: IHttpClient) {
@@ -50,35 +57,24 @@ export class KavenegarDriver extends BaseSmsDriver {
   }
 
   /**
-   * Send a template-based SMS message (OTP/verification)
+   * Send a template-based SMS message (verify/lookup)
    */
   async verify(message: ISmsMessage): Promise<ISmsResponse> {
-    this.validateMessage(message);
-
-    if (!message.template) {
-      return this.createErrorResponse(
-        "Template is required for verify operation",
-        "MISSING_TEMPLATE",
-      );
-    }
-
-    if (!message.tokens) {
-      return this.createErrorResponse(
-        "Tokens are required for verify operation",
-        "MISSING_TOKENS",
-      );
-    }
-
     try {
-      const baseUrl = this.buildUrl(
-        `${this.kavenegarConfig.apiKey}/verify/lookup.json`,
-      );
+      this.validateMessage(message);
+      this.requirePattern(message);
 
-      const payload = this.buildVerifyPayload(message);
-      const url = buildUrlWithParams(baseUrl, payload);
+      const url = buildUrlWithParams(
+        this.buildUrl(`${this.kavenegarConfig.apiKey}/verify/lookup.json`),
+        {
+          receptor: message.to,
+          template: message.template!,
+          ...buildKavenegarTokens(message.tokens),
+        },
+      );
 
       this.log("info", "Sending verification SMS via Kavenegar", {
-        to: message.to,
+        to: maskPhone(message.to),
         template: message.template,
       });
 
@@ -90,42 +86,131 @@ export class KavenegarDriver extends BaseSmsDriver {
 
       return this.processKavenegarResponse(response.data);
     } catch (error) {
+      // Kavenegar answers refusals with a non-2xx HTTP status and its usual
+      // JSON envelope: that is a definite provider answer, not an HTTP failure.
+      const envelope = this.envelopeFromHttpError(error);
+      if (envelope) {
+        return this.processKavenegarResponse(envelope);
+      }
+
       this.log("error", "Kavenegar submission failed");
       return this.createExceptionResponse(error);
     }
   }
 
-  /**
-   * Build payload for verify/OTP requests
-   */
-  private buildVerifyPayload(message: ISmsMessage): KavenegarVerifyPayload {
-    const payload: KavenegarVerifyPayload = {
-      receptor: message.to,
-      template: message.template!,
-    };
+  async getStatus(messageId: string): Promise<ISmsStatusResult> {
+    const [result] = await this.getStatuses([messageId]);
+    return result;
+  }
 
-    // Handle different token formats
-    if (Array.isArray(message.tokens)) {
-      // Positional tokens
-      const tokens = message.tokens as unknown[];
-      if (tokens[0] !== undefined) payload.token = String(tokens[0]);
-      if (tokens[1] !== undefined) payload.token2 = String(tokens[1]);
-      if (tokens[2] !== undefined) payload.token3 = String(tokens[2]);
-      if (tokens[3] !== undefined) payload.token10 = String(tokens[3]);
-      if (tokens[4] !== undefined) payload.token20 = String(tokens[4]);
-    } else {
-      // Named tokens (convert to Kavenegar format)
-      const tokens = message.tokens as Record<string, unknown>;
-      if (tokens.token || tokens.code) {
-        payload.token = String(tokens.token || tokens.code);
-      }
-      if (tokens.token2) payload.token2 = String(tokens.token2);
-      if (tokens.token3) payload.token3 = String(tokens.token3);
-      if (tokens.token10) payload.token10 = String(tokens.token10);
-      if (tokens.token20) payload.token20 = String(tokens.token20);
+  /**
+   * Look up delivery status with `sms/status` (up to 500 ids per call; the
+   * provider keeps statuses for 48 hours).
+   */
+  async getStatuses(
+    messageIds: readonly string[],
+  ): Promise<ISmsStatusResult[]> {
+    const max = this.capabilities.maxStatusBatch || 500;
+    const results: ISmsStatusResult[] = [];
+
+    for (let start = 0; start < messageIds.length; start += max) {
+      results.push(
+        ...(await this.lookupStatuses(messageIds.slice(start, start + max))),
+      );
     }
 
-    return payload;
+    return results;
+  }
+
+  private async lookupStatuses(
+    messageIds: readonly string[],
+  ): Promise<ISmsStatusResult[]> {
+    let ids: string[];
+    try {
+      ids = messageIds.map((id) => this.requireMessageId(id, /^\d+$/));
+    } catch (error) {
+      return messageIds.map((id) => this.createStatusError(String(id), error));
+    }
+
+    try {
+      const url = buildUrlWithParams(
+        this.buildUrl(`${this.kavenegarConfig.apiKey}/sms/status.json`),
+        { messageid: ids.join(",") },
+      );
+
+      const response = await this.handleHttpRequest(() =>
+        this.httpClient.get<KavenegarApiResponse>(url, {
+          headers: this.buildHeaders(),
+        }),
+      );
+
+      const data = response.data;
+      if (
+        !data ||
+        typeof data !== "object" ||
+        data.return?.status !== 200 ||
+        !Array.isArray(data.entries)
+      ) {
+        return ids.map((id) =>
+          this.createStatusError(
+            id,
+            data?.return?.message || "Kavenegar status lookup failed",
+            data,
+          ),
+        );
+      }
+
+      return ids.map((id) => {
+        const item = data.entries!.find(
+          (candidate) => String(candidate?.messageid) === id,
+        );
+        if (!item) {
+          return this.createStatusError(
+            id,
+            "Kavenegar did not return a status for this message id",
+          );
+        }
+        return this.createStatusResult(
+          id,
+          item.status,
+          KAVENEGAR_DELIVERY_STATUSES,
+          item,
+          item.statustext,
+        );
+      });
+    } catch (error) {
+      this.log("error", "Kavenegar status lookup failed");
+      const envelope = this.envelopeFromHttpError(error);
+      return ids.map((id) =>
+        envelope
+          ? this.createStatusError(
+              id,
+              envelope.return?.message || "Kavenegar status lookup failed",
+              envelope,
+            )
+          : this.createStatusError(id, error),
+      );
+    }
+  }
+
+  private envelopeFromHttpError(
+    error: unknown,
+  ): KavenegarApiResponse | undefined {
+    if (!(error instanceof HttpException)) return undefined;
+    // A 5xx may come from a gateway after the request was forwarded.
+    if (!error._status || error._status >= 500) return undefined;
+    const body = error._originalError as KavenegarApiResponse | undefined;
+    if (
+      body &&
+      typeof body === "object" &&
+      body.return &&
+      typeof body.return === "object" &&
+      typeof body.return.status === "number" &&
+      body.return.status !== 200
+    ) {
+      return body;
+    }
+    return undefined;
   }
 
   /**
@@ -134,17 +219,44 @@ export class KavenegarDriver extends BaseSmsDriver {
   private processKavenegarResponse(
     response: KavenegarApiResponse,
   ): ISmsResponse {
-    if (response.return.status === 200) {
-      const messageId = response.entries?.[0]?.messageid?.toString();
-      return this.createSuccessResponse(response, messageId);
-    } else {
-      const errorMessage = response.return.message || "Unknown error";
-      return this.createErrorResponse(
-        errorMessage,
-        `KAVENEGAR_${response.return.status}`,
+    const status = response?.return?.status;
+    if (
+      !response ||
+      typeof response !== "object" ||
+      typeof status !== "number"
+    ) {
+      return this.createUnparseableResponse(response);
+    }
+
+    if (status === 200) {
+      const messageId = response.entries?.[0]?.messageid;
+      return this.createSuccessResponse(
         response,
-        response.return.status === 411 ? "recipient" : "provider_rejection",
+        messageId === undefined || messageId === null
+          ? undefined
+          : String(messageId),
       );
     }
+
+    if (status >= 500) {
+      return this.createErrorResponse(
+        response.return?.message || "Kavenegar server error",
+        `KAVENEGAR_${status}`,
+        response,
+        "provider_rejection",
+        "unknown",
+        { providerCode: String(status) },
+      );
+    }
+
+    const rejection = KAVENEGAR_REJECTIONS[String(status)] || "OTHER";
+    return this.createErrorResponse(
+      response.return?.message || "Unknown error",
+      `KAVENEGAR_${status}`,
+      response,
+      rejection === "RECIPIENT" ? "recipient" : "provider_rejection",
+      "rejected",
+      { rejection, providerCode: String(status) },
+    );
   }
 }

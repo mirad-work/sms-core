@@ -2,53 +2,32 @@ import { BaseSmsDriver } from "./base-driver";
 import { ISmsMessage, ISmsResponse } from "../interfaces/sms-driver.interface";
 import { IMelipayamakConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
+import { ISmsStatusResult } from "../interfaces/sms-outcome.interface";
+import { DriverType } from "../types/driver-types";
+import { maskPhone } from "../utils/phone-mask";
+import { MELIPAYAMAK_DELIVERY_STATUSES } from "./delivery-status-maps";
+import {
+  isMelipayamakRecId,
+  lookupMelipayamakSendError,
+} from "./melipayamak-errors";
+import { buildMelipayamakArgs } from "./pattern-tokens";
 
 /**
- * Melipayamak BaseServiceNumber REST API response
+ * Melipayamak REST API response envelope
  */
 interface MelipayamakApiResponse {
-  Value: string;
-  RetStatus: number;
-  StrRetStatus: string;
+  Value?: unknown;
+  RetStatus?: unknown;
+  StrRetStatus?: unknown;
 }
-
-/**
- * Melipayamak BaseServiceNumber request payload
- */
-interface MelipayamakVerifyPayload extends Record<string, string> {
-  username: string;
-  password: string;
-  text: string;
-  to: string;
-  bodyId: string;
-}
-
-const MELIPAYAMAK_ERROR_MESSAGES: Record<string, string> = {
-  "0": "Invalid username or password",
-  "1": "Access to this web service is disabled",
-  "2": "Only one mobile number is allowed per request",
-  "3": "Sender line is not defined in the system",
-  "4": "Invalid or unapproved template bodyId",
-  "5": "Template variables do not match the approved pattern",
-  "6": "Internal error, contact support",
-  "-5": "Insufficient credit",
-  "-6": "System is being updated",
-  "-7": "Message contains filtered words",
-  "-10": "User account is not active",
-  "-11": "Message was not sent",
-  "-12": "User documents are incomplete",
-  "-18": "Invalid mobile number",
-  "-19": "Daily web service send limit reached",
-  "108": "IP blocked due to failed API attempts",
-  "109": "Allowed IP must be configured for API usage",
-  "110": "ApiKey must be used instead of password",
-};
 
 /**
  * Melipayamak SMS driver implementation
- * Uses the REST BaseServiceNumber API for shared-service template messages
+ * Uses the REST BaseServiceNumber API for shared-service pattern messages and
+ * GetDeliveries2 for delivery status.
  */
 export class MelipayamakDriver extends BaseSmsDriver {
+  protected readonly driverType = DriverType.MELIPAYAMAK;
   private readonly melipayamakConfig: IMelipayamakConfig;
 
   constructor(config: IMelipayamakConfig, httpClient: IHttpClient) {
@@ -57,47 +36,27 @@ export class MelipayamakDriver extends BaseSmsDriver {
   }
 
   /**
-   * Send a template-based SMS message (OTP/verification)
+   * Send a pattern (shared service line) SMS message
    */
   async verify(message: ISmsMessage): Promise<ISmsResponse> {
-    this.validateMessage(message);
-
-    if (!message.template) {
-      return this.createErrorResponse(
-        "Template is required for verify operation",
-        "MISSING_TEMPLATE",
-      );
-    }
-
-    if (!message.tokens) {
-      return this.createErrorResponse(
-        "Tokens are required for verify operation",
-        "MISSING_TOKENS",
-      );
-    }
-
     try {
-      const url = this.buildUrl("BaseServiceNumber");
-      const payload = this.buildVerifyPayload(message);
+      this.validateMessage(message);
+      this.requirePattern(message);
 
-      this.log("info", "Sending verification SMS via Melipayamak", {
+      const payload = {
+        ...this.credentials(),
+        text: buildMelipayamakArgs(message.tokens).join(";"),
         to: message.to,
+        bodyId: message.template!,
+      };
+
+      this.log("info", "Sending pattern SMS via Melipayamak", {
+        to: maskPhone(message.to),
         template: message.template,
       });
 
-      const response = await this.handleHttpRequest(() =>
-        this.httpClient.request<MelipayamakApiResponse>({
-          method: "POST",
-          url,
-          data: new URLSearchParams(payload),
-          headers: {
-            ...this.buildHeaders(),
-            "Content-Type": "application/x-www-form-urlencoded",
-          },
-        }),
-      );
-
-      return this.processMelipayamakResponse(response.data);
+      const response = await this.postForm("BaseServiceNumber", payload);
+      return this.processSendResponse(response);
     } catch (error) {
       this.log("error", "Melipayamak submission failed");
       return this.createExceptionResponse(error);
@@ -105,95 +64,122 @@ export class MelipayamakDriver extends BaseSmsDriver {
   }
 
   /**
-   * Build payload for BaseServiceNumber requests
+   * Look up delivery status by recId (REST `GetDeliveries2`, one recId per call).
    */
-  private buildVerifyPayload(message: ISmsMessage): MelipayamakVerifyPayload {
+  async getStatus(messageId: string): Promise<ISmsStatusResult> {
+    try {
+      // recIds exceed Number.MAX_SAFE_INTEGER: they stay strings end to end.
+      const recId = this.requireMessageId(messageId, /^\d+$/);
+      const response = await this.postForm("GetDeliveries2", {
+        ...this.credentials(),
+        recId,
+      });
+
+      if (
+        !response ||
+        typeof response !== "object" ||
+        response.RetStatus !== 1 ||
+        response.Value === undefined ||
+        response.Value === null
+      ) {
+        return this.createStatusError(
+          recId,
+          "Melipayamak status lookup was not answered with a status",
+          response,
+        );
+      }
+
+      return this.createStatusResult(
+        recId,
+        response.Value,
+        MELIPAYAMAK_DELIVERY_STATUSES,
+        response,
+      );
+    } catch (error) {
+      this.log("error", "Melipayamak status lookup failed");
+      return this.createStatusError(String(messageId), error);
+    }
+  }
+
+  /**
+   * `username` plus the ApiKey when configured, otherwise the password. The
+   * ApiKey travels in the `password` field (provider error 110).
+   */
+  private credentials(): { username: string; password: string } {
     return {
       username: this.melipayamakConfig.username,
-      password: this.melipayamakConfig.password,
-      text: this.buildTemplateText(message.tokens!),
-      to: message.to,
-      bodyId: message.template!,
+      password:
+        this.melipayamakConfig.apiKey || this.melipayamakConfig.password || "",
     };
   }
 
-  /**
-   * Convert tokens to semicolon-separated template variables
-   */
-  private buildTemplateText(
-    tokens: Record<string, unknown> | unknown[],
-  ): string {
-    const args: string[] = [];
-
-    if (Array.isArray(tokens)) {
-      tokens.forEach((token) => {
-        if (token !== undefined) {
-          args.push(String(token));
-        }
-      });
-    } else {
-      const paramNames = [
-        "one",
-        "two",
-        "three",
-        "four",
-        "five",
-        "six",
-        "seven",
-        "eight",
-        "nine",
-        "ten",
-      ];
-
-      paramNames.forEach((name) => {
-        if (tokens[name] !== undefined) {
-          args.push(String(tokens[name]));
-        }
-      });
-
-      if (args.length === 0) {
-        Object.values(tokens).forEach((value) => {
-          if (value !== undefined) {
-            args.push(String(value));
-          }
-        });
-      }
-    }
-
-    return args.join(";");
+  private async postForm(
+    endpoint: string,
+    payload: Record<string, string>,
+  ): Promise<MelipayamakApiResponse> {
+    const response = await this.handleHttpRequest(() =>
+      this.httpClient.request<MelipayamakApiResponse>({
+        method: "POST",
+        url: this.buildUrl(endpoint),
+        data: new URLSearchParams(payload),
+        headers: {
+          ...this.buildHeaders(),
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+      }),
+    );
+    return response.data;
   }
 
   /**
-   * Process Melipayamak API response and convert to standard format
+   * Convert a BaseServiceNumber response to the standard format.
+   *
+   * Success is ONLY a numeric recId longer than 15 digits in `Value`
+   * (`RetStatus`/`StrRetStatus` alone prove nothing). A listed error code is a
+   * definite rejection. Anything else is UNKNOWN: the message may have gone.
    */
-  private processMelipayamakResponse(
-    response: MelipayamakApiResponse,
-  ): ISmsResponse {
-    if (this.isSuccessResponse(response)) {
-      return this.createSuccessResponse(response, response.Value);
+  private processSendResponse(response: MelipayamakApiResponse): ISmsResponse {
+    if (!response || typeof response !== "object") {
+      return this.createUnparseableResponse(response);
     }
 
-    const errorCode = response.Value;
-    const errorMessage =
-      MELIPAYAMAK_ERROR_MESSAGES[errorCode] ||
-      `Melipayamak error: ${errorCode || response.StrRetStatus}`;
+    const raw = response.Value;
+    if (typeof raw !== "string" && typeof raw !== "number") {
+      return this.createUnparseableResponse(response);
+    }
+
+    const value = String(raw).trim();
+
+    if (isMelipayamakRecId(value)) {
+      // A JSON number this large has already lost precision: accepted, but the
+      // id cannot be trusted for status lookups.
+      const messageId = typeof raw === "string" ? value : undefined;
+      return this.createSuccessResponse(response, messageId);
+    }
+
+    const known = lookupMelipayamakSendError(value);
+    if (known) {
+      return this.createErrorResponse(
+        known.message,
+        `MELIPAYAMAK_${value}`,
+        response,
+        known.category === "RECIPIENT" ? "recipient" : "provider_rejection",
+        "rejected",
+        {
+          rejection: known.category,
+          providerCode: value,
+          unverified: known.unverified,
+        },
+      );
+    }
 
     return this.createErrorResponse(
-      errorMessage,
-      `MELIPAYAMAK_${errorCode || response.RetStatus}`,
+      "Melipayamak returned neither a recId nor a known error code",
+      "UNPARSEABLE_RESPONSE",
       response,
-      errorCode === "-18" ? "recipient" : "provider_rejection",
+      "unparseable",
+      "unknown",
+      { providerCode: value.slice(0, 32) },
     );
-  }
-
-  private isSuccessResponse(response: MelipayamakApiResponse): boolean {
-    if (
-      response.RetStatus === 1 &&
-      response.StrRetStatus?.toLowerCase() === "ok"
-    ) {
-      return true;
-    }
-
-    return /^\d{16,}$/.test(response.Value);
   }
 }

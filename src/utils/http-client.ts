@@ -3,6 +3,12 @@ import { IHttpClient } from "../interfaces/http-client.interface";
 import { HttpRequestConfig, HttpResponse } from "../types/driver-types";
 import { SmsTransportException } from "../exceptions/sms-exceptions";
 
+const NOT_SENT_ERROR_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+]);
+
 /**
  * Framework-agnostic HTTP client implementation using node-fetch
  * This can be easily replaced with any other HTTP library
@@ -75,10 +81,18 @@ export class HttpClient implements IHttpClient {
         );
       }
 
+      // DNS failures and refused connections happen before any byte of the
+      // request leaves, so the provider cannot have accepted the message.
+      const code = (error as { code?: unknown }).code;
+      const requestSent = !(
+        typeof code === "string" && NOT_SENT_ERROR_CODES.has(code)
+      );
+
       throw new SmsTransportException(
         "Network request failed",
         "network",
         error,
+        requestSent,
       );
     }
   }

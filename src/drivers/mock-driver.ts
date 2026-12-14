@@ -2,13 +2,17 @@ import { BaseSmsDriver } from "./base-driver";
 import { ISmsMessage, ISmsResponse } from "../interfaces/sms-driver.interface";
 import { IMockConfig } from "../interfaces/sms-config.interface";
 import { IHttpClient } from "../interfaces/http-client.interface";
-import { SmsStatus } from "../types/driver-types";
+import { ISmsStatusResult } from "../interfaces/sms-outcome.interface";
+import { DriverType, SmsStatus } from "../types/driver-types";
+import { maskPhone } from "../utils/phone-mask";
+import { buildNamedParameters } from "./pattern-tokens";
 
 /**
  * Mock SMS driver for testing purposes
  * Simulates SMS operations without making actual API calls
  */
 export class MockDriver extends BaseSmsDriver {
+  protected readonly driverType = DriverType.MOCK;
   private readonly mockConfig: IMockConfig;
   private readonly sentMessages: Map<
     string,
@@ -34,20 +38,13 @@ export class MockDriver extends BaseSmsDriver {
    * Mock verify SMS implementation
    */
   async verify(message: ISmsMessage): Promise<ISmsResponse> {
-    this.validateMessage(message);
-
-    if (!message.template) {
-      return this.createErrorResponse(
-        "Template is required for verify operation",
-        "MISSING_TEMPLATE",
-      );
-    }
-
-    if (!message.tokens) {
-      return this.createErrorResponse(
-        "Tokens are required for verify operation",
-        "MISSING_TOKENS",
-      );
+    try {
+      this.validateMessage(message);
+      this.requirePattern(message);
+      // Same "no missing or empty argument" rule as the real drivers.
+      buildNamedParameters(message.tokens, (index) => String(index + 1));
+    } catch (error) {
+      return this.createExceptionResponse(error);
     }
 
     // Simulate network delay
@@ -108,7 +105,7 @@ export class MockDriver extends BaseSmsDriver {
 
     this.log("info", "Mock verification SMS sent successfully", {
       messageId,
-      to: message.to,
+      to: maskPhone(message.to),
       template: message.template,
     });
 
@@ -116,12 +113,38 @@ export class MockDriver extends BaseSmsDriver {
       {
         provider: "mock",
         timestamp: new Date().toISOString(),
-        recipient: message.to,
+        recipient: maskPhone(message.to),
         template: message.template,
         processedContent: mockContent,
       },
       messageId,
     );
+  }
+
+  /**
+   * Report the configured delivery status for a message this instance sent.
+   * An id it never issued is UNKNOWN.
+   */
+  async getStatus(messageId: string): Promise<ISmsStatusResult> {
+    const id = String(messageId);
+    if (!this.sentMessages.has(id)) {
+      return {
+        messageId: id,
+        status: "UNKNOWN",
+        supported: true,
+        providerCode: "NOT_FOUND",
+        providerStatusText: "Unknown mock message id",
+      };
+    }
+
+    const status = this.mockConfig.deliveryStatus || "DELIVERED";
+    return {
+      messageId: id,
+      status,
+      supported: true,
+      providerCode: status,
+      providerStatusText: `Mock ${status.toLowerCase()}`,
+    };
   }
 
   /**

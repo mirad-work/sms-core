@@ -1,3 +1,5 @@
+import type { SmsRejectionCategory } from "../interfaces/sms-outcome.interface";
+
 /**
  * Base SMS exception class
  */
@@ -37,17 +39,29 @@ export class SmsDriverException extends SmsException {
   }
 }
 
-/** A request may have reached the provider, so automatically retrying can duplicate an SMS. */
+/**
+ * A transport failure. Unless `requestSent` is false the request may have
+ * reached the provider, so automatically retrying can duplicate an SMS.
+ */
 export class SmsTransportException extends SmsDriverException {
   constructor(
     message: string,
     public readonly kind: "timeout" | "network",
     originalError?: unknown,
+    /**
+     * False only when the connection was never established (DNS failure,
+     * connection refused), i.e. the request definitely did not leave.
+     */
+    public readonly requestSent = true,
   ) {
     super(
       message,
       originalError,
-      kind === "timeout" ? "HTTP_TIMEOUT" : "NETWORK_ERROR",
+      kind === "timeout"
+        ? "HTTP_TIMEOUT"
+        : requestSent
+          ? "NETWORK_ERROR"
+          : "NETWORK_NOT_SENT",
     );
     this.name = "SmsTransportException";
   }
@@ -77,8 +91,16 @@ export class MissingConfigException extends ConfigurationException {
  * Exception thrown when message validation fails
  */
 export class MessageValidationException extends SmsException {
-  constructor(message: string, code?: string) {
+  /** How a driver reports this failure when it rejects the message locally. */
+  public readonly rejection: SmsRejectionCategory;
+
+  constructor(
+    message: string,
+    code?: string,
+    rejection: SmsRejectionCategory = "OTHER",
+  ) {
     super(message, undefined, code);
+    this.rejection = rejection;
     this.name = "MessageValidationException";
   }
 }
