@@ -32,8 +32,11 @@ import { SmsFault } from "../interfaces/sms-outcome.interface";
  * - `RetStatus` is `1` / `"Ok"` for `18` (invalid number) and `35` /
  *   `"InvalidData"` for the negative codes: only `Value` decides the outcome;
  * - the provider checks the recipient count (`-2`), the bodyId (`-4`) and links
- *   in the variables (`-10`) before the number (`18`); the number comes before
- *   the variable count, so `-5` still needs a valid recipient to confirm.
+ *   in the variables (`-10`) before the number (`18`);
+ * - extra values are NOT rejected: three values on a one-variable pattern, to a
+ *   valid number, were accepted and the SMS was delivered. So `-5` does not
+ *   cover extra values; what it does cover is unverified;
+ * - a rejected call (`18`) is not billed; one delivered pattern SMS cost 0.99.
  */
 export interface IMelipayamakErrorEntry {
   /** Exact `Value` returned by the provider. */

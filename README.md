@@ -58,8 +58,8 @@ number, or a value the provider cannot carry rejects the message **before** any 
 
 ```typescript
 // Melipayamak: an ordered array. Values must not contain ';' (the wire separator).
-// The provider does not reject extra values (it drops them), so send exactly as many as the
-// approved pattern has variables: the library cannot know that number.
+// The provider accepts extra values and sends the message anyway, so send exactly as many as
+// the approved pattern has variables: the library cannot know that number.
 await sms.verify({ to: "09120000000", template: "496378", tokens: ["Sara", 1500, "HS-1001"] });
 
 // Kavenegar: named slots. token/token2/token3 allow no whitespace,
