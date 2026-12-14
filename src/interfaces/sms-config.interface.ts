@@ -29,8 +29,10 @@ export interface IMelipayamakConfig {
   /** Panel password. Optional when `apiKey` is set. */
   password?: string;
   /**
-   * Web-service ApiKey. When set it is sent in place of the password (the
-   * provider's error 110 demands this); `username` is still required.
+   * Web-service ApiKey. When set it is sent in place of the password on the
+   * same REST host; `username` is still required. The provider's error 110
+   * ("use the ApiKey instead of the password") is the only documentation of
+   * this, so the wire format is unverified until checked live.
    */
   apiKey?: string;
 }

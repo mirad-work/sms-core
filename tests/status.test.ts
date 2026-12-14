@@ -95,6 +95,28 @@ describe("Kavenegar delivery status", () => {
     expect(results[3]).toMatchObject({ providerCode: "55", unverified: true });
   });
 
+  it("fails only the malformed ids of a batch", async () => {
+    const http = client();
+    http.get.mockResolvedValue(
+      response({
+        return: { status: 200 },
+        entries: [
+          { messageid: 1, status: 10 },
+          { messageid: 3, status: 14 },
+        ],
+      }),
+    );
+
+    const results = await kavenegar(http).getStatuses(["1", "bad id", "3"]);
+
+    expect(http.get.mock.calls[0][0]).toContain("messageid=1%2C3");
+    expect(results).toMatchObject([
+      { messageId: "1", status: "DELIVERED" },
+      { messageId: "bad id", status: "UNKNOWN", errorCode: "INVALID_MESSAGE_ID" },
+      { messageId: "3", status: "BLOCKED" },
+    ]);
+  });
+
   it("splits batches larger than 500 ids", async () => {
     const http = client();
     http.get.mockResolvedValue(
@@ -266,6 +288,12 @@ describe("mock delivery status", () => {
       status: "UNKNOWN",
       providerCode: "NOT_FOUND",
     });
+    // A short-lived driver per connection: send on one, poll on another.
+    await expect(
+      new MockDriver({ deliveryStatus: "PENDING" }, client()).getStatus(
+        first.messageId!,
+      ),
+    ).resolves.toMatchObject({ status: "PENDING", supported: true });
   });
 });
 

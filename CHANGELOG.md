@@ -20,8 +20,9 @@ See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking chan
   `SmsService.getCapabilities()` describe pattern/text/status/batch/client-reference/credit support
   and the token rules (style, slots, max tokens, no-space limits, separator) as data.
 - `validatePatternTokens(driver, tokens)` checks pattern arguments without sending.
-- **Melipayamak ApiKey**: `IMelipayamakConfig.apiKey`, sent in place of the password. Username and
-  password keep working. `SMS_MELIPAYAMAK_API_KEY` now fills `apiKey`.
+- **Melipayamak ApiKey**: `IMelipayamakConfig.apiKey`, sent in place of the password on the same
+  REST host (unverified against the live API). Username and password keep working.
+  `SMS_MELIPAYAMAK_API_KEY` now fills `apiKey`.
 - **Melipayamak error table** in one place (`MELIPAYAMAK_SEND_ERRORS`), with a category per code,
   the previously missing codes (35 blacklisted recipient, 16, 17, -10 "variables contain a link",
   -111) and an `unverified` flag on every entry whose sign or meaning is not confirmed live.

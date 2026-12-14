@@ -44,8 +44,10 @@ driver intentionally retains the existing API2 contract; IPPanel Edge requires a
 because its URL, authentication, payload, and response differ.
 
 Melipayamak accepts the panel password or a web-service ApiKey. The ApiKey is sent in place of the
-password on the same REST host (the provider's error 110 asks for exactly that); `username` is
-always required. When both are configured the ApiKey is used.
+password on the same REST host, and `username` is always required; when both are configured the
+ApiKey is used. This follows the provider's error 110 ("use the ApiKey instead of the password"),
+which is its only documentation: the ApiKey path is **not yet verified against the live API**, and no
+separate console API base URL is implemented. `url` stays configurable.
 
 ## Pattern sends
 

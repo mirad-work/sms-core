@@ -125,13 +125,23 @@ export class KavenegarDriver extends BaseSmsDriver {
   private async lookupStatuses(
     messageIds: readonly string[],
   ): Promise<ISmsStatusResult[]> {
-    let ids: string[];
-    try {
-      ids = messageIds.map((id) => this.requireMessageId(id, /^\d+$/));
-    } catch (error) {
-      return messageIds.map((id) => this.createStatusError(String(id), error));
-    }
+    // Validate each id on its own: one malformed id must not fail the batch.
+    const invalid = new Map<number, ISmsStatusResult>();
+    const ids: string[] = [];
+    messageIds.forEach((messageId, index) => {
+      try {
+        ids.push(this.requireMessageId(messageId, /^\d+$/));
+      } catch (error) {
+        invalid.set(index, this.createStatusError(String(messageId), error));
+      }
+    });
 
+    const looked = ids.length ? await this.requestStatuses(ids) : [];
+    let next = 0;
+    return messageIds.map((_, index) => invalid.get(index) || looked[next++]);
+  }
+
+  private async requestStatuses(ids: string[]): Promise<ISmsStatusResult[]> {
     try {
       const url = buildUrlWithParams(
         this.buildUrl(`${this.kavenegarConfig.apiKey}/sms/status.json`),

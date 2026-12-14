@@ -122,12 +122,15 @@ export class MockDriver extends BaseSmsDriver {
   }
 
   /**
-   * Report the configured delivery status for a message this instance sent.
-   * An id it never issued is UNKNOWN.
+   * Report the configured delivery status for a mock message id
+   * (`mock-<timestamp>-<n>`), whichever instance issued it. Any other id is
+   * UNKNOWN.
    */
   async getStatus(messageId: string): Promise<ISmsStatusResult> {
     const id = String(messageId);
-    if (!this.sentMessages.has(id)) {
+    // Callers often send with one short-lived driver and poll with another,
+    // so any id in this driver's own format counts as known.
+    if (!this.sentMessages.has(id) && !/^mock-\d+-\d+$/.test(id)) {
       return {
         messageId: id,
         status: "UNKNOWN",
