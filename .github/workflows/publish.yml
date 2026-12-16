@@ -75,8 +75,16 @@ jobs:
         run: |
           PACKAGE_NAME=$(node -p "require('./package.json').name")
           PACKAGE_VERSION=$(node -p "require('./package.json').version")
-          if npm view "$PACKAGE_NAME@$PACKAGE_VERSION" version >/dev/null 2>&1; then
+          # npm view exits 0 with empty output for a version that does not exist, so test the output.
+          PUBLISHED=$(npm view "$PACKAGE_NAME@$PACKAGE_VERSION" version 2>/dev/null || true)
+          if [ "$PUBLISHED" = "$PACKAGE_VERSION" ]; then
             echo "$PACKAGE_NAME@$PACKAGE_VERSION is already published; continuing."
           else
             npm publish --provenance --access public
           fi
+          for attempt in 1 2 3 4 5 6; do
+            [ "$(npm view "$PACKAGE_NAME@$PACKAGE_VERSION" version --prefer-online 2>/dev/null)" = "$PACKAGE_VERSION" ] && exit 0
+            sleep 10
+          done
+          echo "$PACKAGE_NAME@$PACKAGE_VERSION is not visible on npm after publishing" >&2
+          exit 1
