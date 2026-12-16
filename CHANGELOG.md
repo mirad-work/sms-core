@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.7.0] - TBD
+## [0.7.0] - 2026-12-16
 
 See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking changes.
 

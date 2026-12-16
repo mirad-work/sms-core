@@ -1,0 +1,82 @@
+name: Publish
+
+# npm trusted publishing (OIDC): npmjs.com trusts this repository's `publish.yml` workflow
+# running in the `mirad` environment. No NPM_TOKEN is used.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish (for example, v0.7.0)
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  publish:
+    name: Test, release and publish to npm
+    runs-on: ubuntu-latest
+    environment: mirad
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Use an npm with trusted publishing support (>= 11.5.1)
+        run: npm install -g npm@latest && npm --version
+
+      - name: Verify tag matches package version
+        run: |
+          case "$RELEASE_TAG" in
+            v*) ;;
+            *) echo "Release tag must start with v: $RELEASE_TAG" >&2; exit 1 ;;
+          esac
+          PACKAGE_VERSION=$(node -p "require('./package.json').version")
+          test "${RELEASE_TAG#v}" = "$PACKAGE_VERSION"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Type check, lint and test
+        run: |
+          npm run typecheck
+          npm run lint:check
+          npm run test:ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "GitHub release $RELEASE_TAG already exists; continuing."
+          else
+            gh release create "$RELEASE_TAG" --generate-notes --verify-tag
+          fi
+
+      - name: Publish to npm
+        run: |
+          PACKAGE_NAME=$(node -p "require('./package.json').name")
+          PACKAGE_VERSION=$(node -p "require('./package.json').version")
+          if npm view "$PACKAGE_NAME@$PACKAGE_VERSION" version >/dev/null 2>&1; then
+            echo "$PACKAGE_NAME@$PACKAGE_VERSION is already published; continuing."
+          else
+            npm publish --provenance --access public
+          fi
