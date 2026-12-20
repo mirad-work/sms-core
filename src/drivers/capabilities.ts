@@ -134,6 +134,32 @@ export const SMS_DRIVER_CAPABILITIES: Readonly<
       ],
     },
   },
+  [DriverType.FARAZSMS]: {
+    driver: DriverType.FARAZSMS,
+    pattern: true,
+    text: true,
+    status: false,
+    batchStatus: false,
+    statusMappingVerified: false,
+    statusRetentionHours: "unknown",
+    clientReference: {
+      patternSend: false,
+      textSend: false,
+      note: "Pattern and simple sends take no client reference.",
+    },
+    credit: { supported: true, unit: "SMS", verified: false },
+    phoneFormat: "national",
+    tokens: {
+      style: "named",
+      preferredForm: "object",
+      forbiddenSubstrings: [],
+      allowEmpty: false,
+      notes: [
+        "Object keys are the variable names defined in the Faraz SMS pattern.",
+        "Deprecated array form maps to var1, var2, ...",
+      ],
+    },
+  },
   [DriverType.MOCK]: {
     driver: DriverType.MOCK,
     pattern: true,

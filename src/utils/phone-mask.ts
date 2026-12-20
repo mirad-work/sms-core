@@ -79,6 +79,7 @@ const CONTENT_KEYS = new Set([
   "tokens",
   "parameters",
   "variable",
+  "attributes",
 ]);
 
 /**

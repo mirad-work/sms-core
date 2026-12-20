@@ -21,6 +21,11 @@ import {
 export interface ISmsMessage {
   /** Recipient phone number */
   to: string;
+  /**
+   * Extra recipients for a bulk simple send. When omitted, `to` is the only
+   * destination. Used by drivers that implement free-text sends.
+   */
+  recipients?: readonly string[];
   /** Sender number or identifier (optional, will use default from config) */
   from?: string;
   /** Message content for simple messages */
@@ -116,6 +121,12 @@ export interface ISmsDriver {
     message: ISmsMessage,
     options?: ISmsCallOptions,
   ): Promise<ISmsResponse>;
+
+  /**
+   * Send a free-text SMS. Optional: only drivers whose capabilities report
+   * `text: true` implement it. Exactly one request is made.
+   */
+  send?(message: ISmsMessage, options?: ISmsCallOptions): Promise<ISmsResponse>;
 
   /** Static description of what this driver supports. */
   readonly capabilities?: ISmsDriverCapabilities;

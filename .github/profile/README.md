@@ -22,7 +22,7 @@ production-ready standards.
 
 - 🚀 Framework Agnostic
 - 🔧 TypeScript First
-- 🌐 Multiple SMS Providers (Kavenegar, SMS.ir, Melipayamak)
+- 🌐 Multiple SMS Providers (Kavenegar, SMS.ir, Melipayamak, Faraz SMS)
 - ⚙️ Flexible Configuration
 - 🧪 Production Ready
 - 📱 OTP/Verification Support

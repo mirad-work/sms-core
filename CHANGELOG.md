@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Faraz SMS driver** (`farazsms`): official REST API at `https://api.iranpayamak.com` with
+  `Api-Key` authentication. Pattern/OTP uses `POST /ws/v1/sms/pattern`; simple and bulk text uses
+  `POST /ws/v1/sms/simple` through `send()`; credit uses `GET /ws/v1/account/balance`
+  (`balanceCount`, SMS units, unverified). Docs: https://docs.farazsms.com
+
 ## [0.7.0] - 2026-12-16
 
 See [MIGRATION.md](MIGRATION.md#migrating-from-06x-to-070) for the breaking changes.
