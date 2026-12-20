@@ -6,6 +6,7 @@ export enum DriverType {
   SMSIR = "smsir",
   MELIPAYAMAK = "melipayamak",
   IPPANEL = "ippanel",
+  FARAZSMS = "farazsms",
   MOCK = "mock", // For testing purposes
 }
 

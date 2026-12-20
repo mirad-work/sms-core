@@ -59,6 +59,7 @@ export {
   ISmsIrConfig,
   IMelipayamakConfig,
   IIppanelConfig,
+  IFarazSmsConfig,
   IMockConfig,
 } from "./interfaces/sms-config.interface";
 
@@ -126,6 +127,7 @@ export { KavenegarDriver } from "./drivers/kavenegar-driver";
 export { SmsIrDriver } from "./drivers/smsir-driver";
 export { MelipayamakDriver } from "./drivers/melipayamak-driver";
 export { IppanelDriver } from "./drivers/ippanel-driver";
+export { FarazSmsDriver } from "./drivers/farazsms-driver";
 export { MockDriver } from "./drivers/mock-driver";
 
 // Convenience factory functions
@@ -167,3 +169,10 @@ export const createIppanelSmsService = (options: {
   lineNumber: string;
   url?: string;
 }): SmsService => new SmsService(SmsConfigManager.createIppanelConfig(options));
+
+export const createFarazSmsSmsService = (options: {
+  apiKey: string;
+  lineNumber: string;
+  url?: string;
+}): SmsService =>
+  new SmsService(SmsConfigManager.createFarazSmsConfig(options));

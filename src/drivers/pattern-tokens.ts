@@ -240,6 +240,8 @@ export const smsIrLegacyName = (index: number): string =>
 export const ippanelLegacyName = (index: number): string =>
   index === 0 ? "name" : `var${index + 1}`;
 
+export const farazSmsLegacyName = (index: number): string => `var${index + 1}`;
+
 export interface IPatternTokenValidation {
   valid: boolean;
   error?: string;
@@ -267,6 +269,9 @@ export function validatePatternTokens(
         break;
       case DriverType.IPPANEL:
         buildNamedParameters(tokens, ippanelLegacyName);
+        break;
+      case DriverType.FARAZSMS:
+        buildNamedParameters(tokens, farazSmsLegacyName);
         break;
       default:
         buildNamedParameters(tokens, (index) => String(index + 1));

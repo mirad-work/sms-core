@@ -128,6 +128,15 @@ export class SmsDriverFactory {
         );
       }
 
+      case DriverType.FARAZSMS: {
+        const { FarazSmsDriver } = require("../drivers/farazsms-driver");
+        return new FarazSmsDriver(
+          this.config.drivers.farazsms!,
+          this.httpClient,
+          options,
+        );
+      }
+
       case DriverType.MOCK: {
         const { MockDriver } = require("../drivers/mock-driver");
         return new MockDriver(
@@ -187,6 +196,10 @@ export class SmsDriverFactory {
         break;
 
       case DriverType.IPPANEL:
+        this.validateBasicDriverConfig(driverConfig, driverType, true);
+        break;
+
+      case DriverType.FARAZSMS:
         this.validateBasicDriverConfig(driverConfig, driverType, true);
         break;
 

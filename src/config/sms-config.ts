@@ -108,6 +108,15 @@ export class SmsConfigManager {
       };
     }
 
+    // Faraz SMS configuration
+    if (process.env.SMS_FARAZSMS_URL || process.env.SMS_FARAZSMS_API_KEY) {
+      config.drivers.farazsms = {
+        url: process.env.SMS_FARAZSMS_URL || "https://api.iranpayamak.com",
+        apiKey: process.env.SMS_FARAZSMS_API_KEY || "",
+        lineNumber: process.env.SMS_FARAZSMS_LINE_NUMBER || "",
+      };
+    }
+
     // Mock driver configuration (for testing)
     if (
       process.env.NODE_ENV === "test" ||
@@ -266,6 +275,27 @@ export class SmsConfigManager {
   }
 
   /**
+   * Create configuration for Faraz SMS
+   */
+  static createFarazSmsConfig(options: {
+    apiKey: string;
+    lineNumber: string;
+    url?: string;
+  }): ISmsConfig {
+    return {
+      defaultDriver: DriverType.FARAZSMS,
+      timeout: 10000,
+      drivers: {
+        farazsms: {
+          url: options.url || "https://api.iranpayamak.com",
+          apiKey: options.apiKey,
+          lineNumber: options.lineNumber,
+        },
+      },
+    };
+  }
+
+  /**
    * Merge multiple configurations
    */
   static merge(...configs: Partial<ISmsConfig>[]): ISmsConfig {
@@ -323,6 +353,21 @@ export class SmsConfigManager {
         case DriverType.KAVENEGAR:
         case DriverType.SMSIR:
         case DriverType.IPPANEL: {
+          const basicDriverConfig = driverConfig as unknown;
+          const config = basicDriverConfig as {
+            url?: string;
+            apiKey?: string;
+            lineNumber?: string;
+          };
+          if (!config.url || !config.apiKey || !config.lineNumber) {
+            throw new ConfigurationException(
+              `Driver '${driverType}' requires url, apiKey, and lineNumber`,
+            );
+          }
+          break;
+        }
+
+        case DriverType.FARAZSMS: {
           const basicDriverConfig = driverConfig as unknown;
           const config = basicDriverConfig as {
             url?: string;
@@ -400,6 +445,11 @@ SMS_MELIPAYAMAK_API_KEY=your-melipayamak-api-key
 SMS_IPPANEL_URL=https://api2.ippanel.com/
 SMS_IPPANEL_API_KEY=your-ippanel-api-key
 SMS_IPPANEL_LINE_NUMBER=your-line-number
+
+# Faraz SMS Configuration
+SMS_FARAZSMS_URL=https://api.iranpayamak.com
+SMS_FARAZSMS_API_KEY=your-farazsms-api-key
+SMS_FARAZSMS_LINE_NUMBER=your-line-number
 
 # Mock Driver Configuration (for testing)
 SMS_USE_MOCK=false

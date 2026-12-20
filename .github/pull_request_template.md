@@ -31,7 +31,7 @@ reproduce. Please also list any relevant details for your test configuration.
 
 - OS: [e.g. Ubuntu 22.04]
 - Node.js version: [e.g. 18.17.0]
-- SMS Provider: [e.g. Kavenegar, SMS.ir, Melipayamak]
+- SMS Provider: [e.g. Kavenegar, SMS.ir, Melipayamak, Faraz SMS]
 
 ## Checklist
 

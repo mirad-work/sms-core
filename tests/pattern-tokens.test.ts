@@ -244,7 +244,7 @@ describe("capabilities", () => {
       const caps = getDriverCapabilities(type);
       expect(caps.driver).toBe(type);
       expect(caps.pattern).toBe(true);
-      expect(caps.text).toBe(false);
+      expect(caps.text).toBe(type === DriverType.FARAZSMS);
       expect(caps.tokens.allowEmpty).toBe(false);
     });
   });
@@ -322,6 +322,9 @@ describe("capabilities", () => {
       true,
     );
     expect(validatePatternTokens(DriverType.IPPANEL, ["a"]).valid).toBe(true);
+    expect(validatePatternTokens(DriverType.FARAZSMS, { code: "1" }).valid).toBe(
+      true,
+    );
     expect(validatePatternTokens(DriverType.MOCK, undefined)).toMatchObject({
       valid: false,
       errorCode: "MISSING_TOKENS",

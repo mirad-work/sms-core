@@ -51,6 +51,16 @@ export interface IIppanelConfig {
 }
 
 /**
+ * Faraz SMS provider configuration.
+ * Authentication uses the web-service API key only.
+ */
+export interface IFarazSmsConfig {
+  url: string;
+  apiKey: string;
+  lineNumber: string;
+}
+
+/**
  * Mock driver configuration (for testing)
  */
 export interface IMockConfig {
@@ -86,6 +96,7 @@ export interface ISmsConfig {
     smsir?: ISmsIrConfig;
     melipayamak?: IMelipayamakConfig;
     ippanel?: IIppanelConfig;
+    farazsms?: IFarazSmsConfig;
     mock?: IMockConfig;
   };
 }

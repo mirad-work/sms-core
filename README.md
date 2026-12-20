@@ -3,6 +3,8 @@
 Framework-agnostic TypeScript OTP/template SMS submission for Kavenegar, SMS.ir, Melipayamak,
 IPPanel, and a test-only mock driver.
 
+Faraz SMS (`farazsms`) is also supported as a built-in driver.
+
 ## Install and quick start
 
 ```bash
@@ -37,11 +39,17 @@ that.
 | SMS.ir      | `send/verify`                | `url`, `apiKey`                           | Named parameters, as defined in the template            | yes    |
 | Melipayamak | `BaseServiceNumber`          | `url`, `username`, `password` or `apiKey` | Ordered array; position N fills pattern variable `{N}`  | yes    |
 | IPPanel     | legacy API2 pattern endpoint | `url`, `apiKey`, `lineNumber`             | Named pattern variables                                 | no     |
+| Faraz SMS   | `POST /ws/v1/sms/pattern`    | `url`, `apiKey`, `lineNumber`             | Named pattern variables                                 | no     |
 | Mock        | no network request           | none                                      | Any; unit and integration testing                       | yes    |
 
 Kavenegar and SMS.ir verification requests do not need a sender line. IPPanel does. The IPPanel
 driver intentionally retains the existing API2 contract; IPPanel Edge requires a separate migration
 because its URL, authentication, payload, and response differ.
+
+Faraz SMS authenticates with the case-sensitive `Api-Key` header against
+`https://api.iranpayamak.com` (override with `url`). Pattern/OTP uses `POST /ws/v1/sms/pattern`.
+Simple and bulk text uses `POST /ws/v1/sms/simple` through the driver's `send()` method; pass
+`recipients` for more than one number. Official docs: https://docs.farazsms.com
 
 Melipayamak accepts the panel password or a web-service ApiKey. The ApiKey is sent in place of the
 password on the same REST host, and `username` is always required; when both are configured the
@@ -72,6 +80,13 @@ await sms.verify({
 
 // SMS.ir and IPPanel: the parameter names defined in the provider template.
 await sms.verify({ to: "09120000000", template: "100000", tokens: { NAME: "Sara", CODE: "1234" } });
+
+// Faraz SMS: the variable names defined in the approved pattern.
+await sms.verify({
+  to: "09120000000",
+  template: "otp-pattern",
+  tokens: { code: "12345" },
+});
 ```
 
 | Driver      | Canonical form                          | Other accepted forms                                                                                                                |
@@ -80,6 +95,7 @@ await sms.verify({ to: "09120000000", template: "100000", tokens: { NAME: "Sara"
 | Kavenegar   | object of slot names (`code` = `token`) | Array, filling `token`, `token2`, `token3`, `token10`, `token20` in order. Unknown keys are rejected.                               |
 | SMS.ir      | object of template parameter names      | Deprecated: array, sent as `Parameter1`, `Parameter2`, ...                                                                          |
 | IPPanel     | object of pattern variable names        | Deprecated: array, sent as `name`, `var2`, `var3`, ...                                                                              |
+| Faraz SMS   | object of pattern variable names        | Deprecated: array, sent as `var1`, `var2`, ...                                                                                      |
 
 Check a stored mapping without sending:
 
@@ -206,7 +222,8 @@ Drivers never throw for a failed send, status lookup or credit lookup; they retu
 Pass E.164 (`+989120000000`). Each driver converts to what its provider expects
 (`capabilities.phoneFormat`): Melipayamak, Kavenegar and SMS.ir receive the national form
 `09120000000` (`+98`, `0098`, `98`, `0` and bare `9...` inputs are all accepted); IPPanel receives
-the number as given. A number that is not an Iranian mobile is passed through unchanged.
+the number as given. A number that is not an Iranian mobile is passed through unchanged. Faraz SMS
+also converts to the national `09120000000` form.
 
 ### Logging and debugging
 
@@ -249,6 +266,7 @@ and `errorCode`; it does not throw. A driver without status support returns `sup
 | Kavenegar   | `sms/status`, up to 500 ids per call    | 48 h      | 1, 2, 4, 5 `PENDING`; 10 `DELIVERED`; 6, 11, 13 `UNDELIVERED`; 14 `BLOCKED`; 100 `UNKNOWN`.            |
 | SMS.ir      | `GET send/{messageId}`                  | unknown   | `deliveryState` 1 `DELIVERED`; 2, 4, 6 `UNDELIVERED`; 3, 5 `PENDING`; 7 `BLOCKED`. Unverified.         |
 | IPPanel     | not supported                           |           | `supported: false`                                                                                     |
+| Faraz SMS   | not supported                           |           | `supported: false`                                                                                     |
 | Mock        | any `mock-...` id                       | unknown   | `IMockConfig.deliveryStatus` (default `DELIVERED`)                                                     |
 
 Results from an unverified mapping carry `unverified: true`. Melipayamak recIds are longer than
@@ -267,12 +285,14 @@ const credit = await sms.getCredit(); // or driver.getCredit({ signal })
 | Kavenegar   | `account/info`       | `IRR` |
 | SMS.ir      | `GET credit`         | `SMS` |
 | IPPanel     | not supported        |       |
+| Faraz SMS   | account balance      | `SMS` |
 | Mock        | `IMockConfig.credit` | `SMS` |
 
 The Kavenegar and SMS.ir lookups are implemented from the providers' documentation and are flagged
 `unverified` until checked live. The Melipayamak value is verified: a decimal count of SMS, from
 which one pattern message took 0.99. A failed lookup returns `supported: true` with `error` and no
-`value`.
+`value`. Faraz SMS reports `data.balanceCount` from `GET /ws/v1/account/balance` (SMS units,
+unverified).
 
 `inquireByClientReference(ref)` exists on every driver, but no provider operation used by this
 library has a reliable client reference, so it always returns `supported: false`
@@ -318,6 +338,9 @@ SMS_DRIVER_CAPABILITIES[DriverType.KAVENEGAR];
 | `phoneFormat`                 | `national`   | `national`  | `national`  | `as-given`  | `as-given`  |
 | `tokens.style`                | `positional` | `slots`     | `named`     | `named`     | `named`     |
 | `tokens.separator`            | `;`          |             |             |             |             |
+
+Faraz SMS: `pattern` yes, `text` yes, `status` no, `credit.supported` yes (`SMS`, unverified),
+`phoneFormat` `national`, `tokens.style` `named`.
 
 ### Provider code tables
 
@@ -441,6 +464,9 @@ SMS_MELIPAYAMAK_API_KEY=...
 SMS_IPPANEL_URL=https://api2.ippanel.com/
 SMS_IPPANEL_API_KEY=...
 SMS_IPPANEL_LINE_NUMBER=...
+SMS_FARAZSMS_URL=https://api.iranpayamak.com
+SMS_FARAZSMS_API_KEY=...
+SMS_FARAZSMS_LINE_NUMBER=...
 ```
 
 Activation requires the exact value `true`. Unknown order entries are ignored; duplicates are

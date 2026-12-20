@@ -201,7 +201,7 @@ export interface ISmsTokenRules {
 export interface ISmsClientReferenceCapability {
   /** The pattern send implemented by `verify()`. */
   patternSend: boolean;
-  /** A free-text send (not implemented by any driver yet). */
+  /** A free-text send, where the driver implements one. */
   textSend: boolean;
   note?: string;
 }
@@ -219,7 +219,7 @@ export interface ISmsDriverCapabilities {
   driver: DriverType;
   /** Pattern/template sends through `verify()`. */
   pattern: boolean;
-  /** Free-text sends. Not implemented by any driver yet. */
+  /** Free-text sends through `send()`, where the driver implements them. */
   text: boolean;
   /** `getStatus(messageId)` is implemented. */
   status: boolean;
